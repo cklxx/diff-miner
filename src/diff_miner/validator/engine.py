@@ -1,4 +1,4 @@
-"""Single-Machine Zero-GPU Validator Engine bridging `metaops.verifier` and `sim_evaluator`.
+"""Zero-GPU Validator Engine (single-node & multi-node) bridging `metaops.verifier` and `sim_evaluator`.
 
 No GPU required during mining:
   1. Validates real local execution outputs from `LocalScenarioRunner` across hard invariants,
@@ -425,7 +425,7 @@ class ValidatorEngine:
                             "severity": "medium" if ratio < 2.5 else "high",
                             "title": f"POSIX 盘 KV 缓存相对 tmpfs 慢 {ratio:.2f}x（P99 {d_kv['p99_turn_ms']}ms vs {t_kv['p99_turn_ms']}ms）",
                             "detail": (
-                                f"同机零卡实测 {d_kv['turns']} 轮对话：posix_disk={d_kv['wall_s']}s vs "
+                                f"Zero-GPU 实测 {d_kv['turns']} 轮对话：posix_disk={d_kv['wall_s']}s vs "
                                 f"posix_tmpfs={t_kv['wall_s']}s"
                                 + (f" vs memory={m_kv['wall_s']}s。" if m_kv else "。")
                             ),
@@ -537,7 +537,7 @@ class ValidatorEngine:
                         }
                     )
 
-        # ---- Scenario +1: MetaOps Self (Zero-GPU Single Machine) ----
+        # ---- Scenario +1: MetaOps Self (Zero-GPU Single & Multi-Node) ----
         elif scenario_id == "metaops_self":
             parity = execution.get("cpu_vs_meta_parity") or {}
             cpu_e = parity.get("cpu")

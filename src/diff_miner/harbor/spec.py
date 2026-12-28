@@ -242,6 +242,7 @@ def write_harbor_trial_artifacts(
     validator: dict[str, Any],
     harness: dict[str, Any],
     issues: list[dict[str, Any]],
+    findings: list[dict[str, Any]] | None = None,
     prompt_text: str,
     duration_s: float,
     status: str = "completed",
@@ -256,14 +257,15 @@ def write_harbor_trial_artifacts(
 
     verdict = str(validator.get("overall_verdict") or ("FAIL" if error else "PASS"))
     inv_reward = _verdict_to_reward(verdict)
-    hard_checks = validator.get("hard_checks") or []
+    hard_checks = validator.get("hard_checks") or (validator.get("report") or {}).get("hard_checks") or []
     check_scores = {
         str(c.get("name", f"check_{idx}")): (1.0 if c.get("passed") else 0.0)
         for idx, c in enumerate(hard_checks)
     }
+    effective_findings = issues if issues else (findings or [])
     bucket_counts = {
-        "storage_product": sum(1 for i in issues if i.get("target_bucket") == "storage_product"),
-        "metaops_self": sum(1 for i in issues if i.get("target_bucket") == "metaops_self"),
+        "storage_product": sum(1 for i in effective_findings if i.get("target_bucket") == "storage_product"),
+        "metaops_self": sum(1 for i in effective_findings if i.get("target_bucket") == "metaops_self"),
     }
 
     reward_payload = {
@@ -272,6 +274,7 @@ def write_harbor_trial_artifacts(
         "verdict": verdict,
         "invariant_health": inv_reward,
         "mining_yield": len(issues),
+        "detected_findings_count": len(effective_findings),
         "attribution_buckets": bucket_counts,
         "candidate_diffs_count": len(validator.get("candidate_diffs") or []),
         "checks": check_scores,
@@ -300,7 +303,7 @@ def write_harbor_trial_artifacts(
         "timestamp": now_ts,
         "source": "agent",
         "model_name": str(harness.get("model") or "validator_only"),
-        "message": str(harness.get("raw_text") or json.dumps({"findings": issues}, ensure_ascii=False))[:8000],
+        "message": str(harness.get("raw_text") or json.dumps({"findings": effective_findings}, ensure_ascii=False))[:8000],
     }
     if tool_calls_raw:
         agent_step["tool_calls"] = [
@@ -327,7 +330,8 @@ def write_harbor_trial_artifacts(
         "final_metrics": {
             "duration_s": round(duration_s, 3),
             "num_turns": int(harness.get("num_turns") or 1),
-            "findings_count": len(issues),
+            "findings_count": len(effective_findings),
+            "persisted_issues_count": len(issues),
             "invariant_reward": inv_reward,
         },
     }
@@ -380,6 +384,39 @@ def _slugify(text: str) -> str:
     return s[:64] or "regression-task"
 
 
+def _extract_topology_flags(repro_cmd: str, evidence: dict[str, Any]) -> tuple[int, int, int]:
+    """Extract (tp, dp, pp) from a recorded repro command or evidence dict when present."""
+    tp = dp = pp = None
+    for flag, current in (("tp", "tp"), ("dp", "dp"), ("pp", "pp")):
+        m = re.search(rf"--{flag}\s+(\d+)", repro_cmd)
+        if m:
+            val = int(m.group(1))
+            if current == "tp":
+                tp = val
+            elif current == "dp":
+                dp = val
+            else:
+                pp = val
+    topo_str = str(evidence.get("topology") or "")
+    if topo_str:
+        for flag in ("tp", "dp", "pp"):
+            m = re.search(rf"{flag}=(\d+)", topo_str)
+            if m:
+                val = int(m.group(1))
+                if flag == "tp" and tp is None:
+                    tp = val
+                elif flag == "dp" and dp is None:
+                    dp = val
+                elif flag == "pp" and pp is None:
+                    pp = val
+    return (tp or 1, dp or 2, pp or 1)
+
+
+def _toml_str(value: str) -> str:
+    """Serialize any Python string safely as a single-line TOML basic string."""
+    return json.dumps(str(value), ensure_ascii=False)
+
+
 def export_issue_as_harbor_task(issue: dict[str, Any], output_root: Path) -> dict[str, Any]:
     """Export any persisted Diff Miner issue into a validated standalone Harbor v1.0 regression task."""
     issue_id = str(issue.get("id") or "DM-UNKNOWN")
@@ -388,8 +425,12 @@ def export_issue_as_harbor_task(issue: dict[str, Any], output_root: Path) -> dic
     severity = str(issue.get("severity") or "medium")
     title = str(issue.get("title") or issue_id)
     summary = str(issue.get("summary") or "")
-    repro_cmd = str(issue.get("repro_cmd") or f"diff-miner mine --scenario {scenario_id} --mode validator_only --no-persist")
-    evidence = issue.get("evidence") or {}
+    evidence = issue.get("evidence") if isinstance(issue.get("evidence"), dict) else {}
+    raw_repro = str(issue.get("repro_cmd") or "").strip()
+    tp, dp, pp = _extract_topology_flags(raw_repro, evidence)
+    topo_args = f"--tp {tp} --dp {dp} --pp {pp}" if scenario_id in ("ckpt_storage", "metaops_self") else ""
+    default_cmd = f"diff-miner mine --scenario {scenario_id} {topo_args} --mode validator_only --no-persist".replace("  ", " ")
+    repro_cmd = raw_repro or default_cmd
 
     slug = _slugify(f"{issue_id}-{scenario_id}")
     task_dir = (output_root / slug).resolve()
@@ -400,22 +441,22 @@ def export_issue_as_harbor_task(issue: dict[str, Any], output_root: Path) -> dic
     diff_map = {"critical": "hard", "high": "hard", "medium": "medium", "low": "easy"}
     difficulty = diff_map.get(severity.lower(), "medium")
 
-    safe_title = title.replace('"', '\\"')
-    task_toml = f'''version = "{HARBOR_SPEC_VERSION}"
+    task_toml = f"""version = {_toml_str(HARBOR_SPEC_VERSION)}
 
 [metadata]
 author_name = "diff-miner"
 author_email = "diff-miner@local"
-difficulty = "{difficulty}"
+difficulty = {_toml_str(difficulty)}
 category = "zero-gpu-storage-regression"
-tags = ["diff-miner", "zero-gpu", "{scenario_id}", "{bucket}"]
+tags = ["diff-miner", "zero-gpu", {_toml_str(scenario_id)}, {_toml_str(bucket)}]
 
 [metadata.diff_miner]
-source_issue_id = "{issue_id}"
-scenario_id = "{scenario_id}"
-target_bucket = "{bucket}"
-severity = "{severity}"
-title = "{safe_title}"
+source_issue_id = {_toml_str(issue_id)}
+scenario_id = {_toml_str(scenario_id)}
+target_bucket = {_toml_str(bucket)}
+severity = {_toml_str(severity)}
+title = {_toml_str(title)}
+topology = {{ tp = {tp}, dp = {dp}, pp = {pp} }}
 execution_mode = "host_direct_zero_gpu"
 protocol_state = "active"
 
@@ -427,11 +468,11 @@ timeout_sec = 600.0
 
 [environment]
 build_timeout_sec = 600.0
-cpus = 4
+cpus = {max(4, tp * dp * pp)}
 memory = "8G"
 storage = "20G"
 allow_internet = false
-'''
+"""
     (task_dir / "task.toml").write_text(task_toml, encoding="utf-8")
 
     instruction_md = f"""# Regression Task: {issue_id} — {title}
@@ -440,6 +481,7 @@ allow_internet = false
 
 - **Source Issue**: `{issue_id}`
 - **Scenario**: `{scenario_id}`
+- **Topology**: `tp={tp}, dp={dp}, pp={pp}` ({tp * dp * pp} Ranks)
 - **Attribution Bucket**: `{bucket}`
 - **Severity**: `{severity}`
 
@@ -477,39 +519,56 @@ RUN pip install --no-cache-dir pytest pyyaml
 """
     (task_dir / "environment" / "Dockerfile").write_text(dockerfile, encoding="utf-8")
 
+    mine_cmd = (
+        f"diff-miner mine --scenario {scenario_id} --tp {tp} --dp {dp} --pp {pp} --mode validator_only --no-persist"
+        if scenario_id in ("ckpt_storage", "metaops_self")
+        else f"diff-miner mine --scenario {scenario_id} --mode validator_only --no-persist"
+    )
     test_sh = f"""#!/usr/bin/env bash
 set -euo pipefail
 
 LOG_DIR="${{HARBOR_VERIFIER_LOG_DIR:-/logs/verifier}}"
 mkdir -p "$LOG_DIR"
 
-# Re-run the scenario validator in Zero-GPU mode and write Harbor reward files.
+TMP_OUT="$(mktemp)"
+trap 'rm -f "$TMP_OUT"' EXIT
+
+# Re-run the scenario validator in Zero-GPU mode with the exact issue topology and write Harbor reward files.
 if command -v diff-miner >/dev/null 2>&1; then
-  OUT=$(diff-miner mine --scenario {scenario_id} --mode validator_only --no-persist)
-  VERDICT=$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("validator",{{}}).get("overall_verdict","FAIL"))')
+  {mine_cmd} > "$TMP_OUT"
+  python3 - "$TMP_OUT" "$LOG_DIR" {json.dumps(issue_id)} {json.dumps(scenario_id)} <<'PY'
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+log_dir = pathlib.Path(sys.argv[2])
+issue_id, scenario_id = sys.argv[3], sys.argv[4]
+val = d.get("validator") or {{}}
+verdict = val.get("overall_verdict", "FAIL")
+reward = 1.0 if verdict == "PASS" else (0.5 if verdict == "WARN" else 0.0)
+hard_checks = (val.get("report") or {{}}).get("hard_checks") or []
+checks = {{str(c.get("name")): (1.0 if c.get("passed") else 0.0) for c in hard_checks}}
+(log_dir / "reward.txt").write_text(f"{{reward}}\\n", encoding="utf-8")
+(log_dir / "reward.json").write_text(json.dumps({{
+    "reward": reward,
+    "verdict": verdict,
+    "source_issue_id": issue_id,
+    "scenario_id": scenario_id,
+    "candidate_diffs_count": len(val.get("candidate_diffs") or []),
+    "checks": checks,
+}}, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+print(f"Harbor verifier {{issue_id}}: verdict={{verdict}} reward={{reward}}")
+PY
 else
   bash -lc {json.dumps(repro_cmd)}
-  VERDICT="PASS"
+  printf '1.0\\n' > "$LOG_DIR/reward.txt"
+  printf '{{"reward": 1.0, "verdict": "PASS", "source_issue_id": %s}}\\n' {json.dumps(json.dumps(issue_id))} > "$LOG_DIR/reward.json"
 fi
-
-if [ "$VERDICT" = "PASS" ]; then
-  REWARD="1.0"
-elif [ "$VERDICT" = "WARN" ]; then
-  REWARD="0.5"
-else
-  REWARD="0.0"
-fi
-
-printf '%s\\n' "$REWARD" > "$LOG_DIR/reward.txt"
-printf '{{"reward": %s, "verdict": "%s", "source_issue_id": "{issue_id}"}}\\n' "$REWARD" "$VERDICT" > "$LOG_DIR/reward.json"
-echo "Harbor verifier completed: verdict=$VERDICT reward=$REWARD"
 """
     test_path = task_dir / "tests" / "test.sh"
     test_path.write_text(test_sh, encoding="utf-8")
     test_path.chmod(test_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     solve_sh = f"""#!/usr/bin/env bash
-# Reference reproduction entry for {issue_id} ({scenario_id} -> {bucket}).
+# Reference reproduction entry for {issue_id} ({scenario_id} -> {bucket}, tp={tp}, dp={dp}, pp={pp}).
 set -euo pipefail
 {repro_cmd}
 """

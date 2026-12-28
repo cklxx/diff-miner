@@ -244,18 +244,37 @@ def test_fastapi_custom_cmd_and_closed_loop(tmp_path: Path) -> None:
     assert len(hb_tasks) >= 4
     assert all(t["valid"] for t in hb_tasks)
 
-    # Verify Harbor trial artifacts were emitted for the custom command run
+    # Verify Harbor trial artifacts were emitted with non-empty deterministic checks
+    import json as _json
+
     harbor_info = body["harbor"]
     assert Path(harbor_info["result_json"]).is_file()
     assert Path(harbor_info["reward_json"]).is_file()
     assert Path(harbor_info["reward_txt"]).is_file()
     assert Path(harbor_info["trajectory_json"]).is_file()
     assert Path(harbor_info["reward_txt"]).read_text(encoding="utf-8").strip() == "0.0"
+    reward_obj = _json.loads(Path(harbor_info["reward_json"]).read_text(encoding="utf-8"))
+    assert reward_obj["checks"].get("exit_zero") == 0.0
+    assert reward_obj["detected_findings_count"] == 1
 
-    # Export mined issue as standalone validated Harbor v1.0 regression task
-    r_exp = client.post(f"/api/harbor/tasks/export-issue/{iid}")
+    # Export an 8-Rank issue with special chars in title -> verify TOML safety and preserved topology flags
+    r_8r = client.post(
+        "/api/issues",
+        json={
+            "title": '8-Rank "hf" \\ path\\nregression check',
+            "scenario_id": "ckpt_storage",
+            "target_bucket": "storage_product",
+            "severity": "high",
+            "repro_cmd": "ckpt-sim run --engine gdcp-megatron --format hf --tp 2 --dp 4 --pp 1",
+        },
+    )
+    assert r_8r.status_code == 201
+    iid_8r = r_8r.json()["id"]
+    r_exp = client.post(f"/api/harbor/tasks/export-issue/{iid_8r}")
     assert r_exp.status_code == 200
-    assert r_exp.json()["validation"]["valid"] is True
+    exp_body = r_exp.json()
+    assert exp_body["validation"]["valid"] is True
+    assert "--tp 2 --dp 4 --pp 1" in (Path(exp_body["task_dir"]) / "tests" / "test.sh").read_text(encoding="utf-8")
     assert len(client.get("/api/harbor/tasks").json()) >= 5
 
 

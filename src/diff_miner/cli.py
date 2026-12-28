@@ -139,6 +139,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "lark_cli": shutil.which("lark-cli"),
                 "runner_capabilities": runner.probe_capabilities(),
                 "validator_backends": validator.probe_backends(),
+                "harbor_protocol": {
+                    "version": get_harbor_protocol_status()["harbor_version"],
+                    "status": get_harbor_protocol_status()["overall_status"],
+                    "tasks_count": len(discover_harbor_tasks(cfg.tasks_dir or (cfg.root_dir / "tasks"))),
+                },
                 "active_harness": cfg.default_profile.masked_dict(),
                 "discovered_profiles": [p.masked_dict() for p in cfg.profiles.values()],
             }

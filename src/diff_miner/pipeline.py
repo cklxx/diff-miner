@@ -321,6 +321,7 @@ class DiffMinerPipeline:
                 validator=validator_result,
                 harness=harness_result_dict,
                 issues=created_issues,
+                findings=findings_payload,
                 prompt_text=prompt_text,
                 duration_s=elapsed,
                 status="completed",
