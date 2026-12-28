@@ -42,10 +42,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_ht.add_argument("--api-key", default=None)
     p_ht.add_argument("--model", default=None)
 
-    p_mine = sub.add_parser("mine", help="Execute real workload on current host and run Diff Miner.")
+    p_mine = sub.add_parser("mine", help="Execute real Zero-GPU workload (single-node or multi-node) and run Diff Miner.")
     p_mine.add_argument("--scenario", required=True, choices=[*[s.id for s in BUILTIN_SCENARIOS], "all"])
     p_mine.add_argument("--mode", default="structured", choices=["structured", "agentic", "validator_only"])
-    p_mine.add_argument("--custom-cmd", default=None, help="Optional custom real command to run on this host")
+    p_mine.add_argument("--custom-cmd", default=None, help="Optional custom real command to run on node(s)")
+    p_mine.add_argument("--tp", type=int, default=1, help="Simulated Tensor Parallel degree")
+    p_mine.add_argument("--dp", type=int, default=2, help="Simulated Data Parallel degree")
+    p_mine.add_argument("--pp", type=int, default=1, help="Simulated Pipeline Parallel degree")
+    p_mine.add_argument("--nodes", default="", help="Comma-separated pure-CPU SSH hosts for multi-node parallel fan-out")
     p_mine.add_argument("--context", default="", help="Optional operator context")
     p_mine.add_argument("--profile", default=None)
     p_mine.add_argument("--base-url", default=None)
@@ -110,7 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _jprint(
             {
                 "version": __version__,
-                "mode": "zero_gpu_single_machine",
+                "mode": "zero_gpu_cluster",
                 "host": current_host_meta(),
                 "root_dir": str(cfg.root_dir),
                 "db_path": str(cfg.db_path),
@@ -146,11 +150,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         targets = [s.id for s in BUILTIN_SCENARIOS] if args.scenario == "all" else [args.scenario]
         results = []
         exit_code = 0
+        params: dict[str, object] = {"tp": args.tp, "dp": args.dp, "pp": args.pp}
+        if args.nodes.strip():
+            params["nodes"] = [n.strip() for n in args.nodes.split(",") if n.strip()]
         for sc_id in targets:
             res = asyncio.run(
                 pipeline.run_scenario(
                     scenario_id=sc_id,
                     custom_cmd=args.custom_cmd,
+                    params=params,
                     extra_context=args.context,
                     harness_mode=args.mode,
                     profile_name=args.profile,

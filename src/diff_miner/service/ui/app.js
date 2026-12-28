@@ -4,11 +4,12 @@ const state = {
   runs: [],
   channels: [],
   profiles: [],
+  workers: [],
 };
 
 const STATUS_LABEL = {
   mined: ['已挖出', 'pill-muted'],
-  verified: ['本机已复现', 'pill-blue'],
+  verified: ['已复现', 'pill-blue'],
   eng_confirmed: ['研发已确认', 'pill-amber'],
   pushed_qa: ['已推 QA', 'pill-green'],
   resolved: ['已闭环', 'pill-green'],
@@ -91,8 +92,9 @@ function renderWeeklyChart(trend) {
 async function loadHealthAndProfiles() {
   const [health, profData] = await Promise.all([api('/api/health'), api('/api/harness/profiles')]);
   const host = health.host || {};
+  const wc = health.worker_nodes_count || 1;
   document.getElementById('host-subtitle').textContent =
-    `当前节点：${host.hostname || 'local'} (${host.cpus || '?'} vCPU · 纯 CPU 无卡模式) · 统一知识库与 Claude Code SDK`;
+    `主控节点：${host.hostname || 'local'} (${host.cpus || '?'} vCPU) · Zero-GPU 节点池 ${wc} 台（支持单机 / 多机大规模并行仿真）`;
 
   const pill = document.getElementById('health-pill');
   const v = health.validator_backends || {};
@@ -144,7 +146,7 @@ async function loadWeekly() {
     `累计有效 ${m.all_time.total_mined} · 已推 QA ${m.all_time.pushed_qa}`;
 
   document.getElementById('flow-mined').textContent = `${m.all_time.total_mined} 个累计有效`;
-  document.getElementById('flow-verified').textContent = `${m.all_time.local_verified} 个已本机复现`;
+  document.getElementById('flow-verified').textContent = `${m.all_time.local_verified} 个已复现验证`;
   document.getElementById('flow-eng').textContent = `${m.all_time.eng_confirmed} 个研发确认`;
   document.getElementById('flow-qa').textContent = `${m.all_time.pushed_qa} 个已推 QA`;
   renderWeeklyChart(m.weekly_trend);
@@ -201,9 +203,10 @@ async function loadScenarios() {
 async function runScenarioMine(scenarioId, btn) {
   const mode = document.getElementById('global-mine-mode').value;
   const profileName = document.getElementById('global-profile-select').value;
+  const [tp, dp, pp] = (document.getElementById('global-scale-select').value || '1:2:1').split(':').map(Number);
   const orig = btn.textContent;
   btn.disabled = true;
-  btn.textContent = '本机实跑中...';
+  btn.textContent = '实跑中...';
   try {
     const res = await api('/api/mine', {
       method: 'POST',
@@ -211,6 +214,7 @@ async function runScenarioMine(scenarioId, btn) {
         scenario_id: scenarioId,
         harness_mode: mode,
         profile_name: profileName,
+        params: { tp, dp, pp },
         persist_issues: true,
       }),
     });
@@ -290,12 +294,12 @@ async function openIssueDetail(issueId) {
     ${Object.keys(it.evidence || {}).length ? `<div><div class="kpi-label">实测证据 JSON</div><pre class="code-box">${esc(JSON.stringify(it.evidence, null, 2))}</pre></div>` : ''}
 
     <div class="stage-box">
-      <h4>步骤 2 · 本机复现与证据核对</h4>
+      <h4>步骤 2 · Zero-GPU 复现与证据核对</h4>
       <div class="form-row">
         <label>复现备注<input id="d-verify-notes" type="text" value="${esc(it.verify_notes || '')}" placeholder="例如：连续重跑 2 次均稳定复现"></label>
       </div>
       <div class="inline-controls" style="margin-top:8px">
-        <label class="field-inline"><input id="d-verify-ok" type="checkbox" ${it.local_verified ? 'checked' : ''}> 已在本机确认复现</label>
+        <label class="field-inline"><input id="d-verify-ok" type="checkbox" ${it.local_verified ? 'checked' : ''}> 已在纯 CPU 节点确认复现</label>
         <span class="spacer"></span>
         <button class="btn btn-sm btn-primary" id="btn-save-verify">保存复现状态</button>
       </div>
@@ -465,8 +469,10 @@ async function loadKnowledgeAndSkills() {
 }
 
 async function loadChannels() {
-  state.channels = await api('/api/comms/channels');
-  document.getElementById('channels-list').innerHTML = state.channels.map((c) => `
+  const [channels, workers] = await Promise.all([api('/api/comms/channels'), api('/api/workers')]);
+  state.channels = channels;
+  state.workers = workers;
+  document.getElementById('channels-list').innerHTML = channels.map((c) => `
     <div class="list-item">
       <div class="list-item-head">
         <strong>${esc(c.name)}</strong>
@@ -474,6 +480,33 @@ async function loadChannels() {
       </div>
       <div class="muted">目标：${esc(c.target || '未绑定')} · ID <code>${esc(c.id)}</code></div>
     </div>`).join('');
+
+  document.getElementById('workers-list').innerHTML = workers.map((w) => `
+    <div class="list-item">
+      <div class="list-item-head">
+        <strong>${esc(w.name)}</strong>
+        <div class="inline-controls">
+          <span class="pill pill-blue">${w.cpus ? `${w.cpus} vCPU` : 'Zero-GPU'}</span>
+          <button class="btn btn-sm btn-ghost" data-probe-worker="${esc(w.id)}">探活</button>
+        </div>
+      </div>
+      <div class="muted">SSH: <code>${esc(w.ssh_host)}</code>${w.work_dir ? ` · ${esc(w.work_dir)}` : ''}</div>
+    </div>`).join('');
+
+  document.querySelectorAll('[data-probe-worker]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = '探测中...';
+      try {
+        const res = await api(`/api/workers/${btn.dataset.probeWorker}/probe`, { method: 'POST' });
+        toast(res.reachable ? `节点可达: ${res.hostname} (${res.cpus} vCPU / ${res.ram_gib} GiB)` : `不可达: ${res.error}`);
+        await loadChannels();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '探活';
+      }
+    });
+  });
 }
 
 function closeModal(id) {
@@ -527,7 +560,12 @@ function bindEvents() {
   document.getElementById('btn-run-custom-cmd').onclick = async (e) => {
     const cmd = document.getElementById('custom-cmd-input').value.trim();
     const sc = document.getElementById('custom-scenario-select').value;
-    if (!cmd) return toast('请先输入本机命令');
+    const nodeMode = document.getElementById('custom-nodes-mode').value;
+    if (!cmd) return toast('请先输入待执行命令');
+    const nodes =
+      nodeMode === 'pool'
+        ? (state.workers || []).filter((w) => w.enabled).map((w) => w.ssh_host)
+        : ['localhost'];
     const btn = e.target;
     btn.disabled = true;
     btn.textContent = '执行中...';
@@ -537,6 +575,7 @@ function bindEvents() {
         body: JSON.stringify({
           scenario_id: sc,
           custom_cmd: cmd,
+          params: { nodes },
           harness_mode: document.getElementById('global-mine-mode').value,
           profile_name: document.getElementById('global-profile-select').value,
           persist_issues: true,
@@ -582,6 +621,22 @@ function bindEvents() {
     document.getElementById('channel-form').classList.add('hidden');
     toast('已保存通讯通道');
     await loadChannels();
+  };
+
+  document.getElementById('btn-toggle-worker-form').onclick = () =>
+    document.getElementById('worker-form').classList.toggle('hidden');
+
+  document.getElementById('worker-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    await api('/api/workers', {
+      method: 'POST',
+      body: JSON.stringify({ ...Object.fromEntries(fd.entries()), enabled: true }),
+    });
+    e.target.reset();
+    document.getElementById('worker-form').classList.add('hidden');
+    toast('已添加纯 CPU 节点');
+    await Promise.all([loadHealthAndProfiles(), loadChannels()]);
   };
 
   document.getElementById('btn-test-harness').onclick = async () => {

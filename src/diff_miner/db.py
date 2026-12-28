@@ -1,4 +1,4 @@
-"""SQLite persistent store (WAL mode) for single-machine Zero-GPU Diff Miner."""
+"""SQLite persistent store (WAL mode) for Zero-GPU Diff Miner (single-node & multi-node)."""
 
 from __future__ import annotations
 
@@ -106,6 +106,17 @@ CREATE TABLE IF NOT EXISTS comms_channels (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS worker_nodes (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    ssh_host TEXT NOT NULL,
+    work_dir TEXT NOT NULL DEFAULT '',
+    cpus INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS push_events (
     id TEXT PRIMARY KEY,
     issue_id TEXT NOT NULL,
@@ -200,6 +211,24 @@ class DiffMinerStore:
                         now,
                     ),
                 ],
+            )
+        if conn.execute("SELECT COUNT(*) FROM worker_nodes").fetchone()[0] == 0:
+            host = socket.gethostname()
+            conn.execute(
+                """
+                INSERT INTO worker_nodes (id, name, ssh_host, work_dir, cpus, notes, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "local-primary",
+                    f"{host} (主控纯 CPU 节点)",
+                    "localhost",
+                    str(Path.cwd()),
+                    os.cpu_count() or 1,
+                    "当前主节点；可继续添加更多纯 CPU SSH 节点组建多机大规模并行仿真集群。",
+                    1,
+                    now,
+                ),
             )
 
     # ------------------------------------------------------------------
@@ -654,6 +683,54 @@ class DiffMinerStore:
         d["enabled"] = bool(d["enabled"])
         d["config"] = json.loads(d.pop("config_json") or "{}")
         return d
+
+    # ------------------------------------------------------------------
+    # Zero-GPU Worker Cluster Nodes (Single-Node & Multi-Node Scale)
+    # ------------------------------------------------------------------
+
+    def list_worker_nodes(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT * FROM worker_nodes ORDER BY created_at ASC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["enabled"] = bool(d["enabled"])
+            out.append(d)
+        return out
+
+    def upsert_worker_node(
+        self,
+        *,
+        node_id: str | None = None,
+        name: str,
+        ssh_host: str,
+        work_dir: str = "",
+        cpus: int = 0,
+        notes: str = "",
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        nid = node_id or f"cpu-{uuid.uuid4().hex[:8]}"
+        now = now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO worker_nodes (id, name, ssh_host, work_dir, cpus, notes, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name, ssh_host=excluded.ssh_host, work_dir=excluded.work_dir,
+                    cpus=excluded.cpus, notes=excluded.notes, enabled=excluded.enabled
+                """,
+                (nid, name, ssh_host, work_dir, cpus, notes, 1 if enabled else 0, now),
+            )
+            row = conn.execute("SELECT * FROM worker_nodes WHERE id = ?", (nid,)).fetchone()
+        d = dict(row)
+        d["enabled"] = bool(d["enabled"])
+        return d
+
+    def delete_worker_node(self, node_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM worker_nodes WHERE id = ?", (node_id,))
+            return cur.rowcount > 0
 
     def record_push_event(
         self,

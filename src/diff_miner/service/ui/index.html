@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Diff Miner · 单机无卡 N+1 挖掘看板</title>
+  <title>Diff Miner · Zero-GPU N+1 挖掘看板</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
       <div class="brand-mark">DM</div>
       <div>
         <h1>Diff Miner</h1>
-        <div class="subtitle" id="host-subtitle">单机纯 CPU（Zero-GPU）实时运行 · 统一知识库与 Claude Code SDK Harness</div>
+        <div class="subtitle" id="host-subtitle">Zero-GPU 纯 CPU 集群（单机 / 多机大规模并行仿真）· 统一知识库与 Claude Code SDK</div>
       </div>
     </div>
     <div class="topbar-actions">
@@ -37,9 +37,9 @@
             <div class="kpi-sub" id="kpi-split">存储产品 0 · MetaOps 自身 0</div>
           </div>
           <div class="card kpi-card">
-            <div class="kpi-label">本机已复现核对</div>
+            <div class="kpi-label">Zero-GPU 已复现核对</div>
             <div class="kpi-value" id="kpi-verified">0</div>
-            <div class="kpi-sub">当前节点实测复现并留存证据</div>
+            <div class="kpi-sub">纯 CPU 节点实测复现并留存证据</div>
           </div>
           <div class="card kpi-card">
             <div class="kpi-label">研发已确认</div>
@@ -68,13 +68,13 @@
       <div class="flow-strip" id="flow-strip">
         <div class="flow-node">
           <span class="flow-step">STEP 1</span>
-          <div class="flow-title">本机实跑挖掘</div>
+          <div class="flow-title">Zero-GPU 实跑挖掘</div>
           <div class="flow-meta" id="flow-mined">0 个待核对</div>
         </div>
         <div class="flow-arrow">→</div>
         <div class="flow-node">
           <span class="flow-step">STEP 2</span>
-          <div class="flow-title">本机复现验证</div>
+          <div class="flow-title">纯 CPU 复现验证</div>
           <div class="flow-meta" id="flow-verified">0 个已复现</div>
         </div>
         <div class="flow-arrow">→</div>
@@ -92,17 +92,26 @@
       </div>
     </section>
 
-    <!-- N+1 Real Local Scenarios -->
+    <!-- N+1 Real Zero-GPU Scenarios -->
     <section class="section">
       <div class="section-head">
-        <h2>N+1 实时场景（本机零卡真跑）</h2>
+        <h2>N+1 实时场景（Zero-GPU 单机 / 多机大规模并行仿真）</h2>
         <div class="inline-controls">
+          <label class="field-inline">
+            <span>仿真规模</span>
+            <select id="global-scale-select">
+              <option value="1:2:1">2 Ranks (TP1×DP2)</option>
+              <option value="2:2:1">4 Ranks (TP2×DP2)</option>
+              <option value="2:4:1">8 Ranks (TP2×DP4 大规模)</option>
+              <option value="4:4:1">16 Ranks (TP4×DP4 大规模)</option>
+            </select>
+          </label>
           <label class="field-inline">
             <span>执行模式</span>
             <select id="global-mine-mode">
               <option value="structured">Claude Code SDK (快速归因)</option>
               <option value="agentic">Claude Code SDK (自主工具)</option>
-              <option value="validator_only">仅本机验证器</option>
+              <option value="validator_only">仅验证器</option>
             </select>
           </label>
           <label class="field-inline">
@@ -135,7 +144,7 @@
           <select id="filter-status">
             <option value="">全部状态</option>
             <option value="mined">已挖出</option>
-            <option value="verified">本机已复现</option>
+            <option value="verified">已复现</option>
             <option value="eng_confirmed">研发已确认</option>
             <option value="pushed_qa">已推 QA</option>
             <option value="resolved">已闭环</option>
@@ -168,19 +177,23 @@
     <section class="tab-panel" id="tab-runs">
       <div class="card" style="margin-bottom:16px">
         <div class="card-head">
-          <h3>运行自定义本机命令并挖掘</h3>
-          <span class="muted">直接在本机执行任意测试或压测命令，收集输出后交由验证器与 Claude Code SDK 归因</span>
+          <h3>运行自定义命令并挖掘（单机 / 多机并行）</h3>
+          <span class="muted">支持主控节点直跑或向已启用纯 CPU 节点池并发扇出（自动注入 METAOPS_NCCL_TCP / NNODES / NODE_RANK）</span>
         </div>
         <div class="validator-bar">
           <select id="custom-scenario-select"></select>
-          <input id="custom-cmd-input" type="text" placeholder="例如：pytest -q /data00/home/.../tests 或 ckpt-sim run ...">
+          <select id="custom-nodes-mode">
+            <option value="local">仅主控节点</option>
+            <option value="pool">全部已启用 CPU 节点池 (多机并行)</option>
+          </select>
+          <input id="custom-cmd-input" type="text" placeholder="例如：pytest -q tests/ 或 ckpt-sim run --tp 2 --dp 4 ...">
           <button class="btn btn-primary" id="btn-run-custom-cmd">执行并挖掘</button>
         </div>
       </div>
 
       <div class="card">
         <div class="card-head">
-          <h3>本机实测运行历史</h3>
+          <h3>Zero-GPU 实测运行历史</h3>
           <span class="muted">点击任意运行行查看真实测量数据与验证器细节</span>
         </div>
         <div class="table-wrap">
@@ -226,7 +239,7 @@
                 <option value="heuristic">排查经验</option>
               </select>
             </div>
-            <textarea name="content" rows="3" placeholder="记录根因规律、单机阈值边界或误报排除规则" required></textarea>
+            <textarea name="content" rows="3" placeholder="记录根因规律、规模阈值边界或误报排除规则" required></textarea>
             <button class="btn btn-primary" type="submit">保存条目</button>
           </form>
           <div id="kb-entries-list" class="stack-list"></div>
@@ -263,7 +276,23 @@
         <div class="stack-col">
           <div class="card">
             <div class="card-head">
-              <h3>本机运行环境能力</h3>
+              <h3>Zero-GPU 纯 CPU 节点池（支持多机并行扩展）</h3>
+              <button class="btn btn-sm btn-ghost" id="btn-toggle-worker-form">+ 添加 CPU 节点</button>
+            </div>
+            <form id="worker-form" class="inline-form hidden">
+              <div class="form-row">
+                <input name="name" type="text" placeholder="节点名称（如 cpu-worker-02）" required>
+                <input name="ssh_host" type="text" placeholder="SSH 主机或 IP（如 eic-02）" required>
+              </div>
+              <input name="work_dir" type="text" placeholder="可选工作目录（如 /data00/home/.../diff-miner）">
+              <button class="btn btn-primary" type="submit">保存节点</button>
+            </form>
+            <div id="workers-list" class="stack-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>主控节点环境能力</h3>
             </div>
             <div id="host-caps-box" class="stack-list"></div>
           </div>
@@ -307,7 +336,7 @@
               <option value="ckpt_storage">Checkpoint 训练落盘与恢复</option>
               <option value="kv_cache_storage">推理 KV Cache 多级缓存</option>
               <option value="dataloader_storage">训练数据加载与随机读</option>
-              <option value="metaops_self">MetaOps 自身零卡正确性 (+1)</option>
+              <option value="metaops_self">MetaOps 自身 Zero-GPU 正确性 (+1)</option>
             </select>
           </label>
           <label>归因
@@ -326,7 +355,7 @@
           </label>
         </div>
         <label>摘要与实测证据<textarea name="summary" rows="3" placeholder="填写具体耗时、吞吐、系统调用或报错数据"></textarea></label>
-        <label>本机复现命令<input name="repro_cmd" type="text" placeholder="可直接在本机运行的复现命令"></label>
+        <label>复现命令<input name="repro_cmd" type="text" placeholder="可在纯 CPU 节点直接运行的复现命令"></label>
         <div class="modal-foot">
           <button type="button" class="btn btn-ghost" data-close="add-issue-modal">取消</button>
           <button type="submit" class="btn btn-primary">保存到看板</button>

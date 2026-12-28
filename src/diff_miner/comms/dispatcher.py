@@ -1,4 +1,4 @@
-"""Communication dispatcher for engineer review and QA push (Zero-GPU single-machine loop)."""
+"""Communication dispatcher for engineer review and QA push (Zero-GPU Diff Miner loop)."""
 
 from __future__ import annotations
 

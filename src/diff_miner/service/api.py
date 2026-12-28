@@ -1,4 +1,4 @@
-"""FastAPI HTTP API + Single-Machine Zero-GPU Diff Miner Service & Dashboard.
+"""FastAPI HTTP API + Zero-GPU Diff Miner Service & Dashboard (single-node & multi-node parallel).
 
 Boot via:
   diff-miner serve --host 0.0.0.0 --port 8766
@@ -24,7 +24,7 @@ from diff_miner.db import DiffMinerStore, current_host_meta, now_iso
 from diff_miner.harness import ClaudeCodeHarness, HarnessConfig
 from diff_miner.models import BUILTIN_SCENARIOS, SCENARIO_MAP, IssueStatus
 from diff_miner.pipeline import DiffMinerPipeline, load_shared_knowledge_context
-from diff_miner.runners import LocalScenarioRunner
+from diff_miner.runners import LocalScenarioRunner, probe_worker_node
 from diff_miner.validator import ValidatorEngine
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
@@ -118,6 +118,16 @@ class CommsChannelIn(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
+class WorkerNodeIn(BaseModel):
+    id: str | None = None
+    name: str
+    ssh_host: str
+    work_dir: str = ""
+    cpus: int = 0
+    notes: str = ""
+    enabled: bool = True
+
+
 def make_app(cfg: AppConfig | None = None) -> FastAPI:
     config = cfg or load_config()
     store = DiffMinerStore(config.db_path)
@@ -129,7 +139,7 @@ def make_app(cfg: AppConfig | None = None) -> FastAPI:
     )
     comms = CommsDispatcher(store, config.data_dir)
 
-    app = FastAPI(title="Diff Miner Service (Zero-GPU Single-Machine)", version=__version__)
+    app = FastAPI(title="Diff Miner Service (Zero-GPU Single & Multi-Node Parallel)", version=__version__)
     app.state.config = config
     app.state.store = store
     app.state.pipeline = pipeline
@@ -146,11 +156,13 @@ def make_app(cfg: AppConfig | None = None) -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
+        workers = store.list_worker_nodes()
         return {
             "status": "ok",
             "version": __version__,
-            "mode": "zero_gpu_single_machine",
+            "mode": "zero_gpu_cluster",
             "host": current_host_meta(),
+            "worker_nodes_count": sum(1 for w in workers if w["enabled"]),
             "db_path": str(config.db_path),
             "claude_cli": shutil.which("claude"),
             "lark_cli": shutil.which("lark-cli"),
@@ -453,5 +465,45 @@ def make_app(cfg: AppConfig | None = None) -> FastAPI:
     @app.get("/api/push-events")
     def list_push_events(issue_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         return store.list_push_events(issue_id=issue_id, limit=limit)
+
+    @app.get("/api/workers")
+    def list_workers() -> list[dict[str, Any]]:
+        return store.list_worker_nodes()
+
+    @app.post("/api/workers")
+    def upsert_worker(body: WorkerNodeIn) -> dict[str, Any]:
+        return store.upsert_worker_node(
+            node_id=body.id,
+            name=body.name,
+            ssh_host=body.ssh_host,
+            work_dir=body.work_dir,
+            cpus=body.cpus,
+            notes=body.notes,
+            enabled=body.enabled,
+        )
+
+    @app.delete("/api/workers/{node_id}")
+    def delete_worker(node_id: str) -> dict[str, Any]:
+        if not store.delete_worker_node(node_id):
+            raise HTTPException(status_code=404, detail="Worker node not found")
+        return {"deleted": node_id}
+
+    @app.post("/api/workers/{node_id}/probe")
+    def probe_worker(node_id: str) -> dict[str, Any]:
+        nodes = {n["id"]: n for n in store.list_worker_nodes()}
+        if node_id not in nodes:
+            raise HTTPException(status_code=404, detail="Worker node not found")
+        res = probe_worker_node(nodes[node_id]["ssh_host"])
+        if res.get("reachable") and res.get("cpus"):
+            store.upsert_worker_node(
+                node_id=node_id,
+                name=nodes[node_id]["name"],
+                ssh_host=nodes[node_id]["ssh_host"],
+                work_dir=nodes[node_id]["work_dir"],
+                cpus=int(res["cpus"]),
+                notes=nodes[node_id]["notes"],
+                enabled=nodes[node_id]["enabled"],
+            )
+        return res
 
     return app

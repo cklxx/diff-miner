@@ -1,4 +1,4 @@
-"""Unit and integration tests for Single-Machine Zero-GPU Diff Miner (zero fake fixtures)."""
+"""Unit and integration tests for Zero-GPU Diff Miner (single-node & multi-node parallel, zero fake fixtures)."""
 
 from __future__ import annotations
 
@@ -182,7 +182,34 @@ def test_fastapi_custom_cmd_and_closed_loop(tmp_path: Path) -> None:
 
     r_health = client.get("/api/health")
     assert r_health.status_code == 200
-    assert r_health.json()["mode"] == "zero_gpu_single_machine"
+    assert r_health.json()["mode"] == "zero_gpu_cluster"
+    assert r_health.json()["worker_nodes_count"] >= 1
+
+    # Register a secondary pure-CPU worker node for multi-node cluster scaling
+    r_add_w = client.post(
+        "/api/workers",
+        json={"name": "cpu-node-2", "ssh_host": "cpu-node-2", "cpus": 64},
+    )
+    assert r_add_w.status_code == 200
+    assert len(client.get("/api/workers").json()) == 2
+
+    # Multi-node parallel fan-out check (two logical local nodes verifying METAOPS_NCCL_TCP / NNODES / NODE_RANK)
+    r_multi = client.post(
+        "/api/mine",
+        json={
+            "scenario_id": "ckpt_storage",
+            "custom_cmd": "echo \"nccl=$METAOPS_NCCL_TCP nnodes=$NNODES rank=$NODE_RANK\"",
+            "params": {"nodes": ["localhost", "127.0.0.1"]},
+            "harness_mode": "validator_only",
+        },
+    )
+    assert r_multi.status_code == 200
+    mb = r_multi.json()
+    assert mb["execution"]["runner"] == "custom_cmd_multinode"
+    assert mb["execution"]["cluster_scale"]["node_count"] == 2
+    assert "nccl=1 nnodes=2 rank=0" in mb["execution"]["stdout_tail"]
+    assert "nccl=1 nnodes=2 rank=1" in mb["execution"]["stdout_tail"]
+    assert mb["validator"]["overall_verdict"] == "PASS"
 
     # Real local command execution (non-zero exit triggers deterministic real finding)
     r_mine = client.post(

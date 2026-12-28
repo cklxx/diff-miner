@@ -185,7 +185,7 @@ class ValidatorEngine:
         *,
         previous_run: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Validate real single-machine Zero-GPU telemetry and extract concrete candidate diffs."""
+        """Validate real Zero-GPU telemetry (single-node or multi-node) and extract concrete candidate diffs."""
         scenario_id = str(execution.get("scenario_id", ""))
         hard_checks: list[dict[str, Any]] = []
         candidates: list[dict[str, Any]] = []
@@ -194,8 +194,8 @@ class ValidatorEngine:
 
         prev_map = _extract_prev_variant_map(previous_run)
 
-        # ---- Custom command ----
-        if execution.get("runner") == "custom_cmd":
+        # ---- Custom command (single-node or multi-node parallel fan-out) ----
+        if execution.get("runner") in ("custom_cmd", "custom_cmd_multinode"):
             rc = int(execution.get("exit_code", -1))
             hard_checks.append({"name": "exit_zero", "passed": rc == 0, "detail": f"exit_code={rc}"})
             if rc != 0:
@@ -205,10 +205,14 @@ class ValidatorEngine:
                         "scenario_id": scenario_id,
                         "suggested_bucket": "metaops_self" if scenario_id == "metaops_self" else "storage_product",
                         "severity": "critical",
-                        "title": f"本机实测命令执行失败 (exit_code={rc})",
+                        "title": f"实测命令执行失败 (exit_code={rc})",
                         "detail": execution.get("stderr_tail") or execution.get("stdout_tail", "")[-400:],
                         "repro_cmd": execution.get("command", ""),
-                        "evidence": {"exit_code": rc, "duration_s": execution.get("duration_s")},
+                        "evidence": {
+                            "exit_code": rc,
+                            "duration_s": execution.get("duration_s"),
+                            "cluster_scale": execution.get("cluster_scale"),
+                        },
                     }
                 )
 
@@ -303,8 +307,10 @@ class ValidatorEngine:
                         }
                     )
 
-                # Historical regression vs previous completed run on same machine
-                prev = prev_map.get(vname)
+                # Historical regression vs previous completed run with the same topology
+                prev_exec = (previous_run or {}).get("execution") or {}
+                same_topo = (not execution.get("topology")) or (prev_exec.get("topology") == execution.get("topology"))
+                prev = prev_map.get(vname) if same_topo else None
                 if prev and float(prev.get("save_wall_s", 0)) > 0.2:
                     ratio = float(v.get("save_wall_s", 0)) / float(prev["save_wall_s"])
                     if ratio >= 1.30:
@@ -314,8 +320,8 @@ class ValidatorEngine:
                                 "scenario_id": scenario_id,
                                 "suggested_bucket": "storage_product",
                                 "severity": "high",
-                                "title": f"{vname} 相对上次基线回退 {ratio:.2f}x ({prev['save_wall_s']}s -> {v['save_wall_s']}s)",
-                                "detail": f"同机零卡回归检测：上次完成运行 {previous_run['id']} 为 {prev['save_wall_s']}s。",
+                                "title": f"{vname} 相对上次同拓扑基线回退 {ratio:.2f}x ({prev['save_wall_s']}s -> {v['save_wall_s']}s)",
+                                "detail": f"Zero-GPU 回归检测：上次同拓扑完成运行 {previous_run['id']} 为 {prev['save_wall_s']}s。",
                                 "repro_cmd": v.get("cmd", ""),
                                 "evidence": {"prev_run_id": previous_run["id"], "prev": prev["save_wall_s"], "curr": v["save_wall_s"]},
                             }
@@ -348,7 +354,7 @@ class ValidatorEngine:
                                 "severity": "high" if ratio_save >= 1.8 else "medium",
                                 "title": f"{k} 保存耗时相对 native_dcp 慢 {ratio_save:.2f}x ({cur['save_wall_s']}s vs {nat['save_wall_s']}s)",
                                 "detail": (
-                                    f"同机零卡实测：{k} save={cur['save_wall_s']}s ({cur['save_gb_s']} GB/s) "
+                                    f"Zero-GPU 实测（{execution.get('topology', 'default')}）：{k} save={cur['save_wall_s']}s ({cur['save_gb_s']} GB/s) "
                                     f"vs native_dcp save={nat['save_wall_s']}s ({nat['save_gb_s']} GB/s)。"
                                 ),
                                 "repro_cmd": cur.get("cmd", ""),

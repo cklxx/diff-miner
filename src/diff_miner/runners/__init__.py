@@ -1,5 +1,5 @@
-"""Real single-machine Zero-GPU workload runners for all N+1 scenarios."""
+"""Real Zero-GPU workload runners supporting single-node & multi-node parallel simulation."""
 
-from diff_miner.runners.local_runners import LocalScenarioRunner
+from diff_miner.runners.local_runners import LocalScenarioRunner, probe_worker_node
 
-__all__ = ["LocalScenarioRunner"]
+__all__ = ["LocalScenarioRunner", "probe_worker_node"]

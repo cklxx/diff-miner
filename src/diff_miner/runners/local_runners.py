@@ -1,14 +1,17 @@
-"""Real single-machine Zero-GPU workload runners for all N+1 Diff Miner scenarios.
+"""Real Zero-GPU workload runners supporting single-node & multi-node large-scale parallel simulation.
 
-Zero mock/synthetic fixture metrics: every run executes real commands/modules on the
-current Linux/macOS machine (no GPU required) and returns raw measured telemetry.
+Zero mock/synthetic fixture metrics: every run executes real workloads on pure CPU node(s)
+(single-node multi-rank or multi-node SSH parallel / METAOPS_NCCL_TCP distributed simulation)
+and returns raw measured telemetry.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import platform
+import shlex
 import shutil
 import socket
 import subprocess
@@ -26,8 +29,39 @@ def _host_info() -> dict[str, Any]:
         "hostname": socket.gethostname(),
         "platform": platform.platform(),
         "cpus": os.cpu_count() or 1,
-        "gpu_mode": "zero_gpu_local_only",
+        "execution_mode": "zero_gpu_cpu_cluster",
     }
+
+
+def probe_worker_node(ssh_host: str, *, timeout_s: int = 6) -> dict[str, Any]:
+    """Probe a local or remote pure-CPU Zero-GPU worker node via SSH."""
+    probe_sh = "hostname && nproc && (free -g 2>/dev/null | awk '/Mem:/{print $2}' || echo 0)"
+    if ssh_host in ("localhost", "127.0.0.1", "local"):
+        cmd = ["bash", "-lc", probe_sh]
+    else:
+        cmd = [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            f"ConnectTimeout={timeout_s}",
+            ssh_host,
+            probe_sh,
+        ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s + 3, check=False)
+        if proc.returncode != 0:
+            return {"reachable": False, "ssh_host": ssh_host, "error": proc.stderr.strip() or proc.stdout.strip()}
+        lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        return {
+            "reachable": True,
+            "ssh_host": ssh_host,
+            "hostname": lines[0] if lines else ssh_host,
+            "cpus": int(lines[1]) if len(lines) > 1 and lines[1].isdigit() else 0,
+            "ram_gib": int(lines[2]) if len(lines) > 2 and lines[2].isdigit() else 0,
+        }
+    except Exception as exc:
+        return {"reachable": False, "ssh_host": ssh_host, "error": str(exc)}
 
 
 def _resolve_work_python(cfg: AppConfig) -> Path:
@@ -394,7 +428,7 @@ print(json.dumps(out, ensure_ascii=False))
 
 
 class LocalScenarioRunner:
-    """Executes REAL single-machine Zero-GPU workloads for N+1 scenarios on the current host."""
+    """Executes REAL Zero-GPU workloads for N+1 scenarios (single-node multi-rank & multi-node parallel)."""
 
     def __init__(self, cfg: AppConfig) -> None:
         self.cfg = cfg
@@ -423,7 +457,12 @@ class LocalScenarioRunner:
         params = params or {}
         artifact_dir.mkdir(parents=True, exist_ok=True)
         if custom_cmd and custom_cmd.strip():
-            return self.run_custom_command(scenario_id, custom_cmd.strip(), artifact_dir=artifact_dir)
+            return self.run_custom_command(
+                scenario_id,
+                custom_cmd.strip(),
+                artifact_dir=artifact_dir,
+                nodes=params.get("nodes"),
+            )
         if scenario_id == "ckpt_storage":
             return self.run_ckpt_storage(artifact_dir=artifact_dir, params=params)
         if scenario_id == "kv_cache_storage":
@@ -435,27 +474,73 @@ class LocalScenarioRunner:
         raise ValueError(f"Unsupported scenario_id: {scenario_id!r}")
 
     # ------------------------------------------------------------------
-    # Custom command runner
+    # Custom command runner (supports single-node & multi-node parallel SSH fan-out)
     # ------------------------------------------------------------------
 
-    def run_custom_command(self, scenario_id: str, command: str, *, artifact_dir: Path) -> dict[str, Any]:
-        res = _run_subprocess(["bash", "-lc", command], cwd=self.cfg.root_dir, timeout_s=240)
+    def run_custom_command(
+        self,
+        scenario_id: str,
+        command: str,
+        *,
+        artifact_dir: Path,
+        nodes: list[str] | None = None,
+    ) -> dict[str, Any]:
+        target_nodes = [n for n in (nodes or ["localhost"]) if n]
+        if len(target_nodes) <= 1 and target_nodes[0] in ("localhost", "127.0.0.1", "local"):
+            res = _run_subprocess(["bash", "-lc", command], cwd=self.cfg.root_dir, timeout_s=240)
+            return {
+                "scenario_id": scenario_id,
+                "runner": "custom_cmd",
+                "host": _host_info(),
+                "cluster_scale": {"node_count": 1, "nodes": target_nodes, "distributed_mode": "single_node"},
+                "command": command,
+                "exit_code": res["exit_code"],
+                "duration_s": res["duration_s"],
+                "stdout_tail": res["stdout_tail"],
+                "stderr_tail": res["stderr_tail"],
+                "variants": [{"variant": "custom", "exit_code": res["exit_code"], "wall_s": res["duration_s"]}],
+            }
+
+        # Multi-node parallel fan-out with METAOPS_NCCL_TCP / NNODES / NODE_RANK env wiring
+        master_addr = target_nodes[0]
+        nnodes = len(target_nodes)
+
+        def _exec_on_node(idx_host: tuple[int, str]) -> dict[str, Any]:
+            node_rank, ssh_host = idx_host
+            dist_prefix = (
+                f"export METAOPS_NCCL_TCP=1 NNODES={nnodes} NODE_RANK={node_rank} "
+                f"MASTER_ADDR={shlex.quote(master_addr)} MASTER_PORT=29600; "
+            )
+            full_cmd = f"{dist_prefix}{command}"
+            if ssh_host in ("localhost", "127.0.0.1", "local"):
+                r = _run_subprocess(["bash", "-lc", full_cmd], cwd=self.cfg.root_dir, timeout_s=240)
+            else:
+                r = _run_subprocess(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ssh_host, full_cmd],
+                    timeout_s=240,
+                )
+            return {"variant": f"node_{node_rank}_{ssh_host}", "node": ssh_host, "node_rank": node_rank, **r}
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(nnodes, 16)) as ex:
+            node_results = list(ex.map(_exec_on_node, enumerate(target_nodes)))
+
+        worst_rc = max((int(r["exit_code"]) for r in node_results), default=0)
+        max_dur = max((float(r["duration_s"]) for r in node_results), default=0.0)
         return {
             "scenario_id": scenario_id,
-            "runner": "custom_cmd",
+            "runner": "custom_cmd_multinode",
             "host": _host_info(),
+            "cluster_scale": {
+                "node_count": nnodes,
+                "nodes": target_nodes,
+                "distributed_mode": "multi_node_parallel_nccl_tcp",
+            },
             "command": command,
-            "exit_code": res["exit_code"],
-            "duration_s": res["duration_s"],
-            "stdout_tail": res["stdout_tail"],
-            "stderr_tail": res["stderr_tail"],
-            "variants": [
-                {
-                    "variant": "custom",
-                    "exit_code": res["exit_code"],
-                    "wall_s": res["duration_s"],
-                }
-            ],
+            "exit_code": worst_rc,
+            "duration_s": round(max_dur, 4),
+            "stdout_tail": "\n".join(f"[{r['node']}] {r['stdout_tail'][-600:]}" for r in node_results),
+            "stderr_tail": "\n".join(f"[{r['node']}] {r['stderr_tail'][-400:]}" for r in node_results if r["stderr_tail"]),
+            "variants": node_results,
         }
 
     # ------------------------------------------------------------------
@@ -471,6 +556,8 @@ class LocalScenarioRunner:
         model = str(params.get("model", "small"))
         tp = int(params.get("tp", 1))
         dp = int(params.get("dp", 2))
+        pp = int(params.get("pp", 1))
+        total_ranks = tp * dp * pp
         scratch = Path(tempfile.mkdtemp(prefix="dm_ckpt_", dir=str(self.cfg.data_dir)))
 
         variant_specs = [
@@ -496,6 +583,8 @@ class LocalScenarioRunner:
                     str(tp),
                     "--dp",
                     str(dp),
+                    "--pp",
+                    str(pp),
                     "--device",
                     "meta",
                     "--sink",
@@ -547,7 +636,7 @@ class LocalScenarioRunner:
                         "non_payload_overhead_pct": round(
                             100.0 * max(0.0, save_wall - payload_io_s) / max(save_wall, 1e-6), 2
                         )
-                        if save_wall > 0 and stages
+                        if save_wall > 0 and stages and "payload_io_s" in stages
                         else None,
                         "pwrite_ops": pwrite_ops,
                         "mean_pwrite_kib": round((pwrite_bytes / 1024.0) / pwrite_ops, 2) if pwrite_ops > 0 else None,
@@ -561,10 +650,15 @@ class LocalScenarioRunner:
 
         return {
             "scenario_id": "ckpt_storage",
-            "runner": "real_ckpt_sim_local",
+            "runner": "real_ckpt_sim_zero_gpu",
             "host": _host_info(),
             "model": model,
-            "topology": f"tp={tp},dp={dp}",
+            "topology": f"tp={tp},dp={dp},pp={pp}",
+            "cluster_scale": {
+                "node_count": max(1, len(params.get("nodes") or ["localhost"])),
+                "simulated_ranks": total_ranks,
+                "distributed_mode": "multi_rank_zero_gpu",
+            },
             "variants": variants,
         }
 
@@ -662,8 +756,17 @@ class LocalScenarioRunner:
             "variants": [],
         }
 
-        # 1) Real ckpt-sim --device cpu vs --device meta parity on current CPU machine
+        # 1) Real ckpt-sim --device cpu vs --device meta parity on Zero-GPU CPU node(s)
         if ckpt_sim is not None:
+            tp = int(params.get("tp", 1))
+            dp = int(params.get("dp", 2))
+            pp = int(params.get("pp", 1))
+            results["cluster_scale"] = {
+                "node_count": max(1, len(params.get("nodes") or ["localhost"])),
+                "simulated_ranks": tp * dp * pp,
+                "topology": f"tp={tp},dp={dp},pp={pp}",
+                "distributed_mode": "multi_rank_zero_gpu",
+            }
             scratch = Path(tempfile.mkdtemp(prefix="dm_meta_parity_", dir=str(self.cfg.data_dir)))
             try:
                 parity_runs: dict[str, dict[str, Any]] = {}
@@ -679,9 +782,11 @@ class LocalScenarioRunner:
                         "--model",
                         str(params.get("model", "tiny")),
                         "--tp",
-                        "1",
+                        str(tp),
                         "--dp",
-                        "2",
+                        str(dp),
+                        "--pp",
+                        str(pp),
                         "--device",
                         dev,
                         "--sink",

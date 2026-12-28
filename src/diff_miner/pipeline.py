@@ -1,8 +1,8 @@
-"""Unified Single-Machine Zero-GPU Diff Miner Orchestrator reused across all N+1 scenarios.
+"""Unified Zero-GPU Diff Miner Orchestrator (single-node & multi-node parallel) reused across N+1 scenarios.
 
-Pipeline (100% real execution on the current machine, zero GPU comparison required):
-  1. Execute real workload for `scenario_id` on the current Zero-GPU machine via `LocalScenarioRunner`.
-  2. Validate measured telemetry with `ValidatorEngine` (local hard invariants, cross-variant diffs,
+Pipeline (100% real execution on Zero-GPU pure CPU node(s), zero GPU comparison required):
+  1. Execute real workload for `scenario_id` on single-node multi-rank or multi-node CPU cluster via `LocalScenarioRunner`.
+  2. Validate measured telemetry with `ValidatorEngine` (Zero-GPU hard invariants, cross-variant diffs,
      `metaops.verifier` CPU-vs-Meta parity gate, and historical regression diff vs previous run).
   3. Feed real execution + validator artifacts + shared Knowledge Base & Skills into the Claude Code
      SDK Agent Harness (`base_url` + `api_key` + `model`) for root-cause attribution strictly into
@@ -25,7 +25,7 @@ from diff_miner.runners import LocalScenarioRunner
 from diff_miner.validator import ValidatorEngine
 
 MINER_SYSTEM_PROMPT = """You are the Diff Miner root-cause analysis and attribution engine.
-All N+1 scenarios (3 storage business scenarios + 1 MetaOps self scenario) run on a single Zero-GPU machine and share this exact harness and knowledge base.
+All N+1 scenarios (3 storage business scenarios + 1 MetaOps self scenario) run on Zero-GPU pure CPU nodes (supporting both single-node multi-rank and multi-node large-scale parallel simulation) and share this exact harness and knowledge base.
 
 Rules:
 1. Base every finding STRICTLY on the real measured numbers and errors present in the current run's execution & validator output. Never invent metrics or fake GPU data.
@@ -120,7 +120,7 @@ class DiffMinerPipeline:
     ) -> str:
         spec = SCENARIO_MAP[scenario_id]
         sections = [
-            f"# Single-Machine Zero-GPU Diff Mining — {spec.id} ({spec.name})",
+            f"# Zero-GPU Diff Mining (Single-Node / Multi-Node Parallel) — {spec.id} ({spec.name})",
             f"Category: {spec.category} | Default Bucket: {spec.default_bucket.value}",
             f"Artifact Directory: {artifact_dir}",
         ]
