@@ -320,6 +320,7 @@ async function openIssueDetail(issueId) {
     </div>
 
     <div class="inline-controls">
+      <button class="btn btn-sm" id="btn-export-harbor">导出 Harbor 任务</button>
       <button class="btn btn-sm" id="btn-promote-kb">沉淀至共享知识库</button>
       <button class="btn btn-sm" id="btn-mark-fp">标为误报</button>
       <button class="btn btn-sm" id="btn-mark-resolved">标为已闭环</button>
@@ -370,6 +371,12 @@ async function openIssueDetail(issueId) {
     }
   };
 
+  document.getElementById('btn-export-harbor').onclick = async () => {
+    const res = await api(`/api/harbor/tasks/export-issue/${issueId}`, { method: 'POST' });
+    toast(`已导出 Harbor 回归任务：${res.slug}（校验：${res.validation.valid ? '通过' : '失败'}）`);
+    await loadKnowledgeAndSkills();
+  };
+
   document.getElementById('btn-promote-kb').onclick = async () => {
     await api(`/api/issues/${issueId}/promote-knowledge`, { method: 'POST' });
     toast('已沉淀至共享知识库');
@@ -409,7 +416,8 @@ async function openRunDetail(runId) {
       <span class="muted">模式 ${esc(r.mode)} · 模型 ${esc(r.model)} · 耗时 ${r.duration_s ?? '-'}s · 产出 ${r.findings_count} 个问题</span>
     </div>
     ${r.error ? `<pre class="code-box" style="color:#b91c1c">${esc(r.error)}</pre>` : ''}
-    <div><div class="kpi-label">本机实测遥测 (execution_result.json)</div><pre class="code-box">${esc(JSON.stringify(r.execution, null, 2))}</pre></div>
+    ${r.validator?.harbor_trial ? `<div><div class="kpi-label">Harbor 试次产物 (result.json / reward.json / ATIF trajectory.json)</div><pre class="code-box">${esc(JSON.stringify(r.validator.harbor_trial, null, 2))}</pre></div>` : ''}
+    <div><div class="kpi-label">Zero-GPU 实测遥测 (execution_result.json)</div><pre class="code-box">${esc(JSON.stringify(r.execution, null, 2))}</pre></div>
     <div><div class="kpi-label">验证器检查与差异抽取 (validator_result.json)</div><pre class="code-box">${esc(JSON.stringify(r.validator, null, 2))}</pre></div>
     <div><div class="kpi-label">Claude Code SDK Harness 输出</div><pre class="code-box">${esc(JSON.stringify(r.harness, null, 2))}</pre></div>
   `;
@@ -443,7 +451,12 @@ async function loadRuns() {
 }
 
 async function loadKnowledgeAndSkills() {
-  const [kb, skills] = await Promise.all([api('/api/knowledge'), api('/api/skills')]);
+  const [kb, skills, hbStatus, hbTasks] = await Promise.all([
+    api('/api/knowledge'),
+    api('/api/skills'),
+    api('/api/harbor/status'),
+    api('/api/harbor/tasks'),
+  ]);
   document.getElementById('kb-entries-list').innerHTML = kb.entries.length
     ? kb.entries.map((e) => `
       <div class="list-item">
@@ -460,6 +473,29 @@ async function loadKnowledgeAndSkills() {
       <summary><strong>${esc(f.path)}</strong></summary>
       <pre class="code-box" style="margin-top:8px">${esc(f.content)}</pre>
     </details>`).join('');
+
+  document.getElementById('harbor-status-pill').textContent =
+    `Harbor v${hbStatus.harbor_version} · ${hbStatus.atif_schema_version}`;
+  document.getElementById('harbor-status-summary').textContent = hbStatus.overall_status_zh || '';
+  const stPill = (st) =>
+    st === 'implemented' ? 'pill-green' : st === 'extended' ? 'pill-blue' : 'pill-amber';
+  document.getElementById('harbor-caps-list').innerHTML = (hbStatus.capabilities || []).map((c) => `
+    <div class="list-item">
+      <div class="list-item-head">
+        <strong>${esc(c.name)}</strong>
+        <span class="pill ${stPill(c.status)}">${esc(c.status_zh)}</span>
+      </div>
+      <div class="muted"><code>${esc(c.artifact)}</code> — ${esc(c.detail)}</div>
+    </div>`).join('');
+
+  document.getElementById('harbor-tasks-list').innerHTML = (hbTasks || []).map((t) => `
+    <div class="list-item">
+      <div class="list-item-head">
+        <strong>${esc(t.task_id)}</strong>
+        <span class="pill ${t.valid ? 'pill-green' : 'pill-red'}">${t.valid ? esc(t.protocol_state) : 'invalid'} · ${esc(t.kind)}</span>
+      </div>
+      <div class="muted"><code>${esc(t.rel_path || t.path)}</code> · 容器声明：${esc(t.container_status)}</div>
+    </div>`).join('');
 
   document.getElementById('skills-list').innerHTML = skills.map((s) => `
     <details class="list-item" open>

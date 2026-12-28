@@ -21,6 +21,11 @@ from diff_miner import __version__
 from diff_miner.comms import CommsDispatcher
 from diff_miner.config import AppConfig, load_config
 from diff_miner.db import DiffMinerStore, current_host_meta, now_iso
+from diff_miner.harbor import (
+    discover_harbor_tasks,
+    export_issue_as_harbor_task,
+    get_harbor_protocol_status,
+)
 from diff_miner.harness import ClaudeCodeHarness, HarnessConfig
 from diff_miner.models import BUILTIN_SCENARIOS, SCENARIO_MAP, IssueStatus
 from diff_miner.pipeline import DiffMinerPipeline, load_shared_knowledge_context
@@ -168,6 +173,10 @@ def make_app(cfg: AppConfig | None = None) -> FastAPI:
             "lark_cli": shutil.which("lark-cli"),
             "runner_capabilities": runner.probe_capabilities(),
             "validator_backends": validator.probe_backends(),
+            "harbor_protocol": {
+                "version": get_harbor_protocol_status()["harbor_version"],
+                "status": get_harbor_protocol_status()["overall_status"],
+            },
             "active_harness": config.default_profile.masked_dict(),
             "scenarios_count": len(BUILTIN_SCENARIOS),
         }
@@ -505,5 +514,26 @@ def make_app(cfg: AppConfig | None = None) -> FastAPI:
                 enabled=nodes[node_id]["enabled"],
             )
         return res
+
+    @app.get("/api/harbor/status")
+    def harbor_status() -> dict[str, Any]:
+        return get_harbor_protocol_status()
+
+    @app.get("/api/harbor/tasks")
+    def harbor_tasks() -> list[dict[str, Any]]:
+        tasks_dir = config.tasks_dir or (config.root_dir / "tasks")
+        tasks = discover_harbor_tasks(tasks_dir)
+        exp_dir = config.data_dir / "harbor_tasks"
+        if exp_dir.is_dir():
+            tasks.extend(discover_harbor_tasks(exp_dir))
+        return tasks
+
+    @app.post("/api/harbor/tasks/export-issue/{issue_id}")
+    def harbor_export_issue(issue_id: str) -> dict[str, Any]:
+        issue = store.get_issue(issue_id)
+        if not issue:
+            raise HTTPException(status_code=404, detail="Issue not found")
+        out_root = config.data_dir / "harbor_tasks" / "regressions"
+        return export_issue_as_harbor_task(issue, out_root)
 
     return app

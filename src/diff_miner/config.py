@@ -53,6 +53,7 @@ class AppConfig:
     runs_dir: Path
     knowledge_dir: Path
     skills_dir: Path
+    tasks_dir: Path | None = None
     metaops_path: Path | None = None
     sim_evaluator_path: Path | None = None
     work_venv: Path | None = None
@@ -183,6 +184,7 @@ def load_config(config_file: str | Path | None = None) -> AppConfig:
     runs_dir = data_dir / "runs"
     knowledge_dir = root / "knowledge"
     skills_dir = root / "skills"
+    tasks_dir = root / "tasks"
 
     discovered = _discover_volcengine_keys()
     profiles: dict[str, HarnessProfile] = {}
@@ -268,6 +270,7 @@ def load_config(config_file: str | Path | None = None) -> AppConfig:
         runs_dir=runs_dir,
         knowledge_dir=knowledge_dir,
         skills_dir=skills_dir,
+        tasks_dir=tasks_dir,
         metaops_path=_detect_sibling_repo("DIFF_MINER_METAOPS_PATH", ("metaops", "MetaOps")),
         sim_evaluator_path=_detect_sibling_repo("DIFF_MINER_SIM_EVALUATOR_PATH", ("sim_evaluator",)),
         work_venv=_detect_work_venv(root),

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from diff_miner.comms import CommsDispatcher, format_issue_card_markdown
 from diff_miner.config import AppConfig, HarnessProfile
 from diff_miner.db import DiffMinerStore
+from diff_miner.harbor import discover_harbor_tasks, get_harbor_protocol_status
 from diff_miner.harness import HarnessConfig, extract_json_object
 from diff_miner.service.api import make_app
 from diff_miner.validator import ValidatorEngine
@@ -26,6 +27,7 @@ def _make_test_config(tmp_path: Path) -> AppConfig:
         runs_dir=data_dir / "runs",
         knowledge_dir=REPO_ROOT / "knowledge",
         skills_dir=REPO_ROOT / "skills",
+        tasks_dir=REPO_ROOT / "tasks",
         metaops_path=metaops_cand if metaops_cand.is_dir() else None,
         sim_evaluator_path=None,
         work_venv=None,
@@ -233,3 +235,39 @@ def test_fastapi_custom_cmd_and_closed_loop(tmp_path: Path) -> None:
     assert client.post(f"/api/issues/{iid}/push-qa", json={"channel_id": "local-outbox"}).json()["issue"]["status"] == "pushed_qa"
     assert client.post(f"/api/issues/{iid}/promote-knowledge").status_code == 200
     assert client.get("/").status_code == 200
+
+    # Harbor v1.0 protocol status, task validation, trial artifacts, and issue export
+    hb_status = client.get("/api/harbor/status").json()
+    assert hb_status["harbor_version"] == "1.0"
+    assert hb_status["overall_status"] == "active_host_direct_v1"
+    hb_tasks = client.get("/api/harbor/tasks").json()
+    assert len(hb_tasks) >= 4
+    assert all(t["valid"] for t in hb_tasks)
+
+    # Verify Harbor trial artifacts were emitted for the custom command run
+    harbor_info = body["harbor"]
+    assert Path(harbor_info["result_json"]).is_file()
+    assert Path(harbor_info["reward_json"]).is_file()
+    assert Path(harbor_info["reward_txt"]).is_file()
+    assert Path(harbor_info["trajectory_json"]).is_file()
+    assert Path(harbor_info["reward_txt"]).read_text(encoding="utf-8").strip() == "0.0"
+
+    # Export mined issue as standalone validated Harbor v1.0 regression task
+    r_exp = client.post(f"/api/harbor/tasks/export-issue/{iid}")
+    assert r_exp.status_code == 200
+    assert r_exp.json()["validation"]["valid"] is True
+    assert len(client.get("/api/harbor/tasks").json()) >= 5
+
+
+def test_builtin_harbor_tasks_valid() -> None:
+    tasks = discover_harbor_tasks(REPO_ROOT / "tasks")
+    assert {t["task_id"] for t in tasks} == {
+        "ckpt_storage",
+        "kv_cache_storage",
+        "dataloader_storage",
+        "metaops_self",
+    }
+    assert all(t["valid"] and not t["warnings"] for t in tasks)
+    st = get_harbor_protocol_status()
+    assert st["harbor_version"] == "1.0"
+    assert any(c["id"] == "container_sandbox" and c["status"] == "declarative_ready" for c in st["capabilities"])

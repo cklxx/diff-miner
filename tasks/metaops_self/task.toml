@@ -1,0 +1,29 @@
+version = "1.0"
+
+[metadata]
+author_name = "diff-miner"
+author_email = "diff-miner@local"
+difficulty = "hard"
+category = "zero-gpu-simulator-audit"
+tags = ["diff-miner", "zero-gpu", "metaops_self", "verifier", "parity"]
+
+[metadata.diff_miner]
+scenario_id = "metaops_self"
+default_bucket = "metaops_self"
+execution_mode = "host_direct_zero_gpu"
+supports_multi_node = true
+default_topology = { tp = 1, dp = 2, pp = 1 }
+protocol_state = "active"
+
+[verifier]
+timeout_sec = 300.0
+
+[agent]
+timeout_sec = 600.0
+
+[environment]
+build_timeout_sec = 600.0
+cpus = 8
+memory = "16G"
+storage = "20G"
+allow_internet = false

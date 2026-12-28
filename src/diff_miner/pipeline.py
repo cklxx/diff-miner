@@ -19,6 +19,7 @@ from typing import Any
 
 from diff_miner.config import AppConfig, HarnessProfile
 from diff_miner.db import DiffMinerStore
+from diff_miner.harbor import load_task_instruction, write_harbor_trial_artifacts
 from diff_miner.harness import ClaudeCodeHarness, HarnessConfig, HarnessRunResult
 from diff_miner.models import SCENARIO_MAP, Severity, TargetBucket
 from diff_miner.runners import LocalScenarioRunner
@@ -124,6 +125,10 @@ class DiffMinerPipeline:
             f"Category: {spec.category} | Default Bucket: {spec.default_bucket.value}",
             f"Artifact Directory: {artifact_dir}",
         ]
+        tasks_dir = self.cfg.tasks_dir or (self.cfg.root_dir / "tasks")
+        harbor_instruction = load_task_instruction(tasks_dir, scenario_id)
+        if harbor_instruction:
+            sections.append(f"## Harbor Task Instruction (`tasks/{scenario_id}/instruction.md`)\n{harbor_instruction}")
         if extra_context.strip():
             sections.append(f"## Operator Context\n{extra_context.strip()}")
 
@@ -198,6 +203,7 @@ class DiffMinerPipeline:
         validator_result: dict[str, Any] = {}
         harness_result_dict: dict[str, Any] = {}
         created_issues: list[dict[str, Any]] = []
+        prompt_text = ""
 
         try:
             # 1. Execute REAL workload on current Zero-GPU machine
@@ -250,6 +256,7 @@ class DiffMinerPipeline:
                     artifact_dir=art_dir,
                     harness_mode=harness_mode,
                 )
+                prompt_text = prompt
                 (art_dir / "prompt.md").write_text(prompt, encoding="utf-8")
 
                 add_dirs: list[Path] = [self.cfg.knowledge_dir, self.cfg.skills_dir, art_dir]
@@ -306,6 +313,19 @@ class DiffMinerPipeline:
                     created_issues.append(issue)
 
             elapsed = time.monotonic() - t0
+            harbor_artifacts = write_harbor_trial_artifacts(
+                art_dir,
+                run_id=run_id,
+                task_id=scenario_id,
+                execution=execution_result,
+                validator=validator_result,
+                harness=harness_result_dict,
+                issues=created_issues,
+                prompt_text=prompt_text,
+                duration_s=elapsed,
+                status="completed",
+            )
+            validator_result["harbor_trial"] = harbor_artifacts
             final_run = self.store.finish_run(
                 run_id,
                 status="completed",
@@ -321,10 +341,25 @@ class DiffMinerPipeline:
                 "execution": execution_result,
                 "validator": validator_result,
                 "harness": harness_result_dict,
+                "harbor": harbor_artifacts,
                 "issues": created_issues,
             }
         except Exception as exc:
             elapsed = time.monotonic() - t0
+            harbor_artifacts = write_harbor_trial_artifacts(
+                art_dir,
+                run_id=run_id,
+                task_id=scenario_id,
+                execution=execution_result,
+                validator=validator_result,
+                harness=harness_result_dict,
+                issues=created_issues,
+                prompt_text=prompt_text,
+                duration_s=elapsed,
+                status="failed",
+                error=str(exc),
+            )
+            validator_result["harbor_trial"] = harbor_artifacts
             failed_run = self.store.finish_run(
                 run_id,
                 status="failed",
@@ -341,6 +376,7 @@ class DiffMinerPipeline:
                 "execution": execution_result,
                 "validator": validator_result,
                 "harness": harness_result_dict,
+                "harbor": harbor_artifacts,
                 "issues": created_issues,
                 "error": str(exc),
             }

@@ -127,7 +127,7 @@
     <nav class="tabs" id="main-tabs">
       <button class="tab active" data-tab="issues">问题看板</button>
       <button class="tab" data-tab="runs">实测运行记录</button>
-      <button class="tab" data-tab="knowledge">共享知识库与 Skills</button>
+      <button class="tab" data-tab="knowledge">知识库、Skills 与 Harbor 协议</button>
       <button class="tab" data-tab="resources">Harness 与通讯配置</button>
     </nav>
 
@@ -246,11 +246,23 @@
           <h4 class="subhead">仓库共享知识文档</h4>
           <div id="kb-files-list" class="stack-list"></div>
         </div>
-        <div class="card">
-          <div class="card-head">
-            <h3>共享 Skills（全 N+1 场景复用）</h3>
+        <div class="stack-col">
+          <div class="card">
+            <div class="card-head">
+              <h3>Harbor v1.0 协议状态与任务包</h3>
+              <span id="harbor-status-pill" class="pill pill-blue">Harbor v1.0</span>
+            </div>
+            <p id="harbor-status-summary" class="muted" style="margin:0 0 12px"></p>
+            <div id="harbor-caps-list" class="stack-list"></div>
+            <h4 class="subhead">已发现的 Harbor 任务包 (tasks/)</h4>
+            <div id="harbor-tasks-list" class="stack-list"></div>
           </div>
-          <div id="skills-list" class="stack-list"></div>
+          <div class="card">
+            <div class="card-head">
+              <h3>共享 Skills（全 N+1 场景复用）</h3>
+            </div>
+            <div id="skills-list" class="stack-list"></div>
+          </div>
         </div>
       </div>
     </section>

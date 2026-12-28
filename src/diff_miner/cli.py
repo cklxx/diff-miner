@@ -1,4 +1,4 @@
-"""Command-line interface for Single-Machine Zero-GPU Diff Miner."""
+"""Command-line interface for Zero-GPU Diff Miner (Harbor v1.0 aligned)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,12 @@ from diff_miner import __version__
 from diff_miner.comms import CommsDispatcher
 from diff_miner.config import load_config
 from diff_miner.db import DiffMinerStore, current_host_meta, now_iso
+from diff_miner.harbor import (
+    discover_harbor_tasks,
+    export_issue_as_harbor_task,
+    get_harbor_protocol_status,
+    validate_harbor_task,
+)
 from diff_miner.harness import ClaudeCodeHarness, HarnessConfig
 from diff_miner.models import BUILTIN_SCENARIOS, IssueStatus
 from diff_miner.pipeline import DiffMinerPipeline
@@ -29,7 +35,7 @@ def _jprint(obj: object) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="diff-miner", description="Single-Machine Zero-GPU N+1 Diff Miner.")
+    parser = argparse.ArgumentParser(prog="diff-miner", description="Zero-GPU N+1 Diff Miner (single-node & multi-node, Harbor v1.0).")
     parser.add_argument("--config", default=None, help="Optional path to config.yaml")
     parser.add_argument("--version", action="version", version=f"diff-miner {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -92,6 +98,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p_wk = sub.add_parser("weekly", help="Show weekly mined issues KPI.")
     p_wk.add_argument("--weeks", type=int, default=8)
+
+    p_hb = sub.add_parser("harbor", help="Inspect, validate, and export Harbor v1.0 tasks & protocol status.")
+    hb_sub = p_hb.add_subparsers(dest="harbor_cmd", required=True)
+    hb_sub.add_parser("status", help="Show Harbor v1.0 protocol status & compatibility matrix.")
+    hb_sub.add_parser("list", help="List discovered Harbor v1.0 task packages.")
+    p_hv = hb_sub.add_parser("validate", help="Validate one or all Harbor task packages.")
+    p_hv.add_argument("task_path", nargs="?", default=None, help="Optional path to a specific task directory")
+    p_he = hb_sub.add_parser("export-issue", help="Export a persisted issue as a standalone Harbor v1.0 regression task.")
+    p_he.add_argument("issue_id")
+    p_he.add_argument("--out-dir", default=None, help="Optional destination root directory")
 
     p_srv = sub.add_parser("serve", help="Start FastAPI service & web dashboard.")
     p_srv.add_argument("--host", default=None)
@@ -252,6 +268,41 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.cmd == "weekly":
         _jprint(store.weekly_metrics(weeks=args.weeks))
         return 0
+
+    if args.cmd == "harbor":
+        tasks_dir = cfg.tasks_dir or (cfg.root_dir / "tasks")
+        if args.harbor_cmd == "status":
+            _jprint(get_harbor_protocol_status())
+            return 0
+        if args.harbor_cmd == "list":
+            tasks = discover_harbor_tasks(tasks_dir)
+            exp_dir = cfg.data_dir / "harbor_tasks"
+            if exp_dir.is_dir():
+                tasks.extend(discover_harbor_tasks(exp_dir))
+            _jprint(tasks)
+            return 0
+        if args.harbor_cmd == "validate":
+            from pathlib import Path
+
+            if args.task_path:
+                res = validate_harbor_task(Path(args.task_path))
+                _jprint(res)
+                return 0 if res["valid"] else 1
+            tasks = discover_harbor_tasks(tasks_dir)
+            all_valid = bool(tasks) and all(t["valid"] for t in tasks)
+            _jprint({"all_valid": all_valid, "count": len(tasks), "tasks": tasks})
+            return 0 if all_valid else 1
+        if args.harbor_cmd == "export-issue":
+            from pathlib import Path
+
+            issue = store.get_issue(args.issue_id)
+            if not issue:
+                print(f"Issue not found: {args.issue_id}", file=sys.stderr)
+                return 1
+            out_root = Path(args.out_dir) if args.out_dir else (cfg.data_dir / "harbor_tasks" / "regressions")
+            res = export_issue_as_harbor_task(issue, out_root)
+            _jprint(res)
+            return 0 if res["validation"]["valid"] else 1
 
     if args.cmd == "serve":
         uvicorn.run(make_app(cfg), host=args.host or cfg.host, port=args.port or cfg.port)
