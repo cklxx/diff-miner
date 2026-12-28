@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Diff Miner · 单机无卡 N+1 挖掘看板</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">DM</div>
+      <div>
+        <h1>Diff Miner</h1>
+        <div class="subtitle" id="host-subtitle">单机纯 CPU（Zero-GPU）实时运行 · 统一知识库与 Claude Code SDK Harness</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="health-pill" class="pill pill-muted">连接中...</span>
+      <button class="btn btn-primary" id="btn-open-add-issue">+ 新增问题</button>
+      <button class="btn btn-ghost" id="btn-refresh">刷新</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero: Weekly KPI + Trend + Pipeline Flow -->
+    <section class="section">
+      <div class="section-head">
+        <h2>每周挖出指标 <span id="current-week-label" class="muted"></span></h2>
+        <span class="muted">核心评估口径：每周实跑挖出的有效问题数（存储产品 vs MetaOps 自身）</span>
+      </div>
+      <div class="kpi-layout">
+        <div class="kpi-grid">
+          <div class="card kpi-card kpi-hero">
+            <div class="kpi-label">本周挖出有效问题</div>
+            <div class="kpi-value" id="kpi-total">0</div>
+            <div class="kpi-sub" id="kpi-split">存储产品 0 · MetaOps 自身 0</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="kpi-label">本机已复现核对</div>
+            <div class="kpi-value" id="kpi-verified">0</div>
+            <div class="kpi-sub">当前节点实测复现并留存证据</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="kpi-label">研发已确认</div>
+            <div class="kpi-value" id="kpi-eng">0</div>
+            <div class="kpi-sub">与对应研发完成归因确认</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="kpi-label">已推送 QA</div>
+            <div class="kpi-value" id="kpi-qa">0</div>
+            <div class="kpi-sub" id="kpi-alltime">累计有效问题 0</div>
+          </div>
+        </div>
+        <div class="card chart-card">
+          <div class="chart-head">
+            <span class="chart-title">近 8 周挖出趋势</span>
+            <div class="legend">
+              <span class="legend-item"><i class="dot dot-storage"></i>存储产品</span>
+              <span class="legend-item"><i class="dot dot-metaops"></i>MetaOps 自身</span>
+            </div>
+          </div>
+          <div id="weekly-chart" class="chart-body"></div>
+        </div>
+      </div>
+
+      <!-- Visual 4-Step Loop Strip -->
+      <div class="flow-strip" id="flow-strip">
+        <div class="flow-node">
+          <span class="flow-step">STEP 1</span>
+          <div class="flow-title">本机实跑挖掘</div>
+          <div class="flow-meta" id="flow-mined">0 个待核对</div>
+        </div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-node">
+          <span class="flow-step">STEP 2</span>
+          <div class="flow-title">本机复现验证</div>
+          <div class="flow-meta" id="flow-verified">0 个已复现</div>
+        </div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-node">
+          <span class="flow-step">STEP 3</span>
+          <div class="flow-title">研发归因确认</div>
+          <div class="flow-meta" id="flow-eng">0 个已确认</div>
+        </div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-node">
+          <span class="flow-step">STEP 4</span>
+          <div class="flow-title">推送 QA 闭环</div>
+          <div class="flow-meta" id="flow-qa">0 个已推送</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- N+1 Real Local Scenarios -->
+    <section class="section">
+      <div class="section-head">
+        <h2>N+1 实时场景（本机零卡真跑）</h2>
+        <div class="inline-controls">
+          <label class="field-inline">
+            <span>执行模式</span>
+            <select id="global-mine-mode">
+              <option value="structured">Claude Code SDK (快速归因)</option>
+              <option value="agentic">Claude Code SDK (自主工具)</option>
+              <option value="validator_only">仅本机验证器</option>
+            </select>
+          </label>
+          <label class="field-inline">
+            <span>模型配置</span>
+            <select id="global-profile-select"></select>
+          </label>
+        </div>
+      </div>
+      <div id="scenarios-grid" class="scenarios-grid"></div>
+    </section>
+
+    <!-- Tabs -->
+    <nav class="tabs" id="main-tabs">
+      <button class="tab active" data-tab="issues">问题看板</button>
+      <button class="tab" data-tab="runs">实测运行记录</button>
+      <button class="tab" data-tab="knowledge">共享知识库与 Skills</button>
+      <button class="tab" data-tab="resources">Harness 与通讯配置</button>
+    </nav>
+
+    <!-- Tab 1: Issues -->
+    <section class="tab-panel active" id="tab-issues">
+      <div class="card">
+        <div class="toolbar">
+          <select id="filter-scenario"><option value="">全部场景 (N+1)</option></select>
+          <select id="filter-bucket">
+            <option value="">全部归因</option>
+            <option value="storage_product">存储产品</option>
+            <option value="metaops_self">MetaOps 自身</option>
+          </select>
+          <select id="filter-status">
+            <option value="">全部状态</option>
+            <option value="mined">已挖出</option>
+            <option value="verified">本机已复现</option>
+            <option value="eng_confirmed">研发已确认</option>
+            <option value="pushed_qa">已推 QA</option>
+            <option value="resolved">已闭环</option>
+            <option value="false_positive">误报归档</option>
+          </select>
+          <span class="spacer"></span>
+          <span id="issues-count-label" class="muted">0 条</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>问题描述</th>
+                <th>场景</th>
+                <th>归因</th>
+                <th>严重度</th>
+                <th>状态</th>
+                <th>研发 / QA</th>
+                <th>周次</th>
+              </tr>
+            </thead>
+            <tbody id="issues-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Real Local Runs -->
+    <section class="tab-panel" id="tab-runs">
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-head">
+          <h3>运行自定义本机命令并挖掘</h3>
+          <span class="muted">直接在本机执行任意测试或压测命令，收集输出后交由验证器与 Claude Code SDK 归因</span>
+        </div>
+        <div class="validator-bar">
+          <select id="custom-scenario-select"></select>
+          <input id="custom-cmd-input" type="text" placeholder="例如：pytest -q /data00/home/.../tests 或 ckpt-sim run ...">
+          <button class="btn btn-primary" id="btn-run-custom-cmd">执行并挖掘</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>本机实测运行历史</h3>
+          <span class="muted">点击任意运行行查看真实测量数据与验证器细节</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Run ID</th>
+                <th>场景</th>
+                <th>模式 / 模型</th>
+                <th>验证裁决</th>
+                <th>状态</th>
+                <th>产出问题</th>
+                <th>耗时</th>
+              </tr>
+            </thead>
+            <tbody id="runs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Shared Knowledge & Skills -->
+    <section class="tab-panel" id="tab-knowledge">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head">
+            <h3>动态沉淀知识库</h3>
+            <button class="btn btn-sm btn-primary" id="btn-toggle-kb-form">+ 新增条目</button>
+          </div>
+          <form id="kb-form" class="inline-form hidden">
+            <input name="title" type="text" placeholder="标题" required>
+            <div class="form-row">
+              <select name="scenario_id">
+                <option value="shared">全场景共享</option>
+                <option value="ckpt_storage">ckpt_storage</option>
+                <option value="kv_cache_storage">kv_cache_storage</option>
+                <option value="dataloader_storage">dataloader_storage</option>
+                <option value="metaops_self">metaops_self</option>
+              </select>
+              <select name="kind">
+                <option value="pattern">已知问题模式</option>
+                <option value="false_positive">误报边界</option>
+                <option value="heuristic">排查经验</option>
+              </select>
+            </div>
+            <textarea name="content" rows="3" placeholder="记录根因规律、单机阈值边界或误报排除规则" required></textarea>
+            <button class="btn btn-primary" type="submit">保存条目</button>
+          </form>
+          <div id="kb-entries-list" class="stack-list"></div>
+          <h4 class="subhead">仓库共享知识文档</h4>
+          <div id="kb-files-list" class="stack-list"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>共享 Skills（全 N+1 场景复用）</h3>
+          </div>
+          <div id="skills-list" class="stack-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Harness & Comms -->
+    <section class="tab-panel" id="tab-resources">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head">
+            <h3>Claude Code SDK Harness</h3>
+            <button class="btn btn-sm btn-primary" id="btn-test-harness">测试连通性</button>
+          </div>
+          <div class="form-grid">
+            <label>Base URL<input id="harness-base-url" type="text" placeholder="https://ark.cn-beijing.volces.com/api/compatible"></label>
+            <label>Model<input id="harness-model" type="text" placeholder="deepseek-v4-1-flash-261214"></label>
+            <label>API Key（留空使用本机已配置火山方舟 Key）<input id="harness-api-key" type="password" placeholder="可选临时覆盖"></label>
+          </div>
+          <pre id="harness-test-output" class="code-box">点击「测试连通性」验证当前机器的 Claude Code SDK 调用链路。</pre>
+          <h4 class="subhead">已配置模型档位</h4>
+          <div id="profiles-list" class="stack-list"></div>
+        </div>
+
+        <div class="stack-col">
+          <div class="card">
+            <div class="card-head">
+              <h3>本机运行环境能力</h3>
+            </div>
+            <div id="host-caps-box" class="stack-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>通讯资源（研发确认 / QA 推送）</h3>
+              <button class="btn btn-sm btn-ghost" id="btn-toggle-channel-form">+ 新增通道</button>
+            </div>
+            <form id="channel-form" class="inline-form hidden">
+              <div class="form-row">
+                <input name="name" type="text" placeholder="通道名称" required>
+                <select name="kind">
+                  <option value="lark_cli">lark_cli (飞书 CLI)</option>
+                  <option value="webhook">webhook (HTTP JSON)</option>
+                  <option value="local_outbox">local_outbox (本地归档)</option>
+                </select>
+              </div>
+              <input name="target" type="text" placeholder="飞书 chat_id (oc_xxx) 或 Webhook URL">
+              <button class="btn btn-primary" type="submit">保存通道</button>
+            </form>
+            <div id="channels-list" class="stack-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal: Add Issue -->
+  <div class="modal-backdrop hidden" id="add-issue-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>新增问题</h3>
+        <button class="btn-icon" data-close="add-issue-modal">×</button>
+      </div>
+      <form id="add-issue-form" class="modal-body">
+        <label>标题<input name="title" type="text" required placeholder="简明描述本机实测发现的问题"></label>
+        <div class="form-row">
+          <label>场景 (N+1)
+            <select name="scenario_id" required>
+              <option value="ckpt_storage">Checkpoint 训练落盘与恢复</option>
+              <option value="kv_cache_storage">推理 KV Cache 多级缓存</option>
+              <option value="dataloader_storage">训练数据加载与随机读</option>
+              <option value="metaops_self">MetaOps 自身零卡正确性 (+1)</option>
+            </select>
+          </label>
+          <label>归因
+            <select name="target_bucket" required>
+              <option value="storage_product">存储产品</option>
+              <option value="metaops_self">MetaOps 自身</option>
+            </select>
+          </label>
+          <label>严重度
+            <select name="severity">
+              <option value="high">high</option>
+              <option value="critical">critical</option>
+              <option value="medium" selected>medium</option>
+              <option value="low">low</option>
+            </select>
+          </label>
+        </div>
+        <label>摘要与实测证据<textarea name="summary" rows="3" placeholder="填写具体耗时、吞吐、系统调用或报错数据"></textarea></label>
+        <label>本机复现命令<input name="repro_cmd" type="text" placeholder="可直接在本机运行的复现命令"></label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close="add-issue-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存到看板</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Issue Detail -->
+  <div class="modal-backdrop hidden" id="issue-detail-modal">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <h3 id="detail-title">问题详情</h3>
+        <button class="btn-icon" data-close="issue-detail-modal">×</button>
+      </div>
+      <div class="modal-body" id="detail-body"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Run Telemetry Detail -->
+  <div class="modal-backdrop hidden" id="run-detail-modal">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <h3 id="run-detail-title">运行实测数据</h3>
+        <button class="btn-icon" data-close="run-detail-modal">×</button>
+      </div>
+      <div class="modal-body" id="run-detail-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

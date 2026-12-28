@@ -1,0 +1,40 @@
+# Diff Miner configuration example (never commit real API keys!)
+host: "0.0.0.0"
+port: 8766
+data_dir: "./data"
+
+harness:
+  # Default Volcengine Ark Anthropic-compatible endpoint (NOT Agent Plan)
+  base_url: "https://ark.cn-beijing.volces.com/api/compatible"
+  model: "deepseek-v4-1-flash-261214"
+  profiles:
+    ark-direct-dsflash:
+      base_url: "https://ark.cn-beijing.volces.com/api/compatible"
+      api_key: "${VOLC_ARK_API_KEY}"
+      model: "deepseek-v4-1-flash-261214"
+      description: "Volcengine Ark Compatible — DeepSeek V4.1 Flash"
+    ark-direct-coze:
+      base_url: "https://ark.cn-beijing.volces.com/api/compatible"
+      api_key: "${VOLC_ARK_API_KEY}"
+      model: "coze-2-2-turbo-261215"
+      description: "Volcengine Ark Compatible — Coze 2.2 Turbo"
+    ark-direct-kimi:
+      base_url: "https://ark.cn-beijing.volces.com/api/compatible"
+      api_key: "${VOLC_ARK_API_KEY}"
+      model: "kimi-k3-1-pro-261024"
+      description: "Volcengine Ark Compatible — Kimi K3.1 Pro"
+    ark-coding-dsflash:
+      base_url: "https://ark.cn-beijing.volces.com/api/coding"
+      api_key: "${VOLC_ARK_CODING_KEY}"
+      model: "deepseek-v4.1-flash-1214"
+      description: "Volcengine Ark Coding — DeepSeek V4.1 Flash"
+    ark-coding-coze:
+      base_url: "https://ark.cn-beijing.volces.com/api/coding"
+      api_key: "${VOLC_ARK_CODING_KEY}"
+      model: "coze-2.2-turbo"
+      description: "Volcengine Ark Coding — Coze 2.2 Turbo"
+    ark-coding-glm:
+      base_url: "https://ark.cn-beijing.volces.com/api/coding"
+      api_key: "${VOLC_ARK_CODING_KEY}"
+      model: "glm-5.2"
+      description: "Volcengine Ark Coding — GLM 5.2"

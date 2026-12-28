@@ -1,0 +1,6 @@
+"""Allow `python -m diff_miner` execution."""
+
+from diff_miner.cli import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())
