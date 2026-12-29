@@ -8,7 +8,7 @@
 
 - **Harbor v1.0 任务与产物协议（`tasks/`、`src/diff_miner/harbor/`）**：将全部 N+1 场景与导出的缺陷回归用例封装为标准 Harbor 任务目录（`task.toml`、`instruction.md`、`environment/Dockerfile`、`tests/test.sh`、`solution/solve.sh`），并在每次实跑自动输出 Harbor 试次产物（`result.json`、`verifier/reward.json`、`verifier/reward.txt` 与 ATIF `agent/trajectory.json`）。
 - **实时 Zero-GPU 执行层（`src/diff_miner/runners/`）**：支持单机多 Rank 与多机 SSH 并发扇出（自动注入 `METAOPS_NCCL_TCP=1` / `NNODES` / `NODE_RANK` / `MASTER_ADDR`），直接执行真实存储与仿真工作负载，零假数据夹具。
-- **验证器桥接（`src/diff_miner/validator/`）**：复用 `metaops.verifier` 硬门禁（基于 `--device cpu` 与 `--device meta` 对账）及 `sim_evaluator` 白盒距离，叠加横向对比、大规模扩展分析与同拓扑历史回归检测。
+- **验证器桥接（`src/diff_miner/validator/`）**：复用 `metaops.verifier` 硬门禁（基于 `--device cpu` 与 `--device meta` 对账）及 [`cklxx/exec_diff`](https://github.com/cklxx/exec_diff) 对称 A/B 执行过程白盒评估器（共享双星型线程列 + 整行一对一指派，输出 A 组内 / B 组内 / A-B 跨组三项 `[0, 1]` 距离），叠加横向对比、大规模扩展分析与同拓扑历史回归检测。
 - **Claude Code SDK Agent Harness（`src/diff_miner/harness/`）**：基于 `claude-agent-sdk`，支持通过任意 Anthropic 兼容 `base_url` + `api_key` + `model` 驱动（已实测适配火山方舟直连端点），支持 `structured`（快速归因）与 `agentic`（自主调用 `Read`/`Glob`/`Grep` 调查）双模式。
 - **共享知识库与 Skills（`knowledge/`、`skills/`）**：全部 N+1 场景共用同一份硬门禁规则、历史模式与排查技能，支持从看板一键将已确认问题或误报沉淀回知识库。
 - **看板、节点池与通讯层（`src/diff_miner/service/`、`comms/`）**：SQLite WAL 持久化，支持纯 CPU 节点池管理与 SSH 探活，以**每周挖出有效问题数**为核心评估指标，覆盖「Zero-GPU 实跑挖掘 → 复现核对 → 研发归因确认 → 通讯通道推送 QA（`lark-cli` / Webhook / 本地归档）」。
@@ -50,9 +50,12 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/diff-miner mine --scenario ckpt_storage --tp 2 --dp 4 --mode structured
 .venv/bin/diff-miner mine --scenario ckpt_storage --nodes cpu-node-1,cpu-node-2 --custom-cmd "..." --mode structured
 
-# 4. 将挖出的真实问题一键导出为 Harbor 回归任务包
+# 4. 对任意对称 A/B 轨迹目录或 request.json 运行 exec_diff 白盒对比
+.venv/bin/diff-miner exec-diff /path/to/eval_bundle --scenario metaops_self --format markdown
+
+# 5. 将挖出的真实问题一键导出为 Harbor 回归任务包
 .venv/bin/diff-miner harbor export-issue <ISSUE_ID>
 
-# 5. 启动 Linux 看板服务（默认端口 8766）
+# 6. 启动 Linux 看板服务（默认端口 8766）
 bash ops/run_service.sh
 ```

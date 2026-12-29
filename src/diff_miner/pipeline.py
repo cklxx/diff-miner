@@ -105,7 +105,7 @@ class DiffMinerPipeline:
         self.runner = LocalScenarioRunner(cfg)
         self.validator = ValidatorEngine(
             metaops_path=cfg.metaops_path,
-            sim_evaluator_path=cfg.sim_evaluator_path,
+            exec_diff_path=cfg.exec_diff_path,
         )
 
     def _build_mining_prompt(

@@ -133,6 +133,14 @@ class WorkerNodeIn(BaseModel):
     enabled: bool = True
 
 
+class ExecDiffRunIn(BaseModel):
+    target_path: str = Field(..., min_length=1)
+    scenario_id: str = "metaops_self"
+    thread_matcher: str | None = None
+    execution_matcher: str | None = None
+    persist_issues: bool = False
+
+
 def make_app(cfg: AppConfig | None = None) -> FastAPI:
     config = cfg or load_config()
     store = DiffMinerStore(config.db_path)
@@ -140,7 +148,7 @@ def make_app(cfg: AppConfig | None = None) -> FastAPI:
     runner = LocalScenarioRunner(config)
     validator = ValidatorEngine(
         metaops_path=config.metaops_path,
-        sim_evaluator_path=config.sim_evaluator_path,
+        exec_diff_path=config.exec_diff_path,
     )
     comms = CommsDispatcher(store, config.data_dir)
 
@@ -535,5 +543,43 @@ def make_app(cfg: AppConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Issue not found")
         out_root = config.data_dir / "harbor_tasks" / "regressions"
         return export_issue_as_harbor_task(issue, out_root)
+
+    @app.post("/api/exec-diff")
+    def run_exec_diff_endpoint(body: ExecDiffRunIn) -> dict[str, Any]:
+        if body.scenario_id not in SCENARIO_MAP:
+            raise HTTPException(status_code=400, detail=f"Unknown scenario_id: {body.scenario_id}")
+        try:
+            res = validator.run_exec_diff(
+                body.target_path,
+                scenario_id=body.scenario_id,
+                thread_matcher=body.thread_matcher,
+                execution_matcher=body.execution_matcher,
+            )
+        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        store.save_validation_record(
+            scenario_id=body.scenario_id,
+            validator_type="exec_diff",
+            overall_verdict=res["overall_verdict"],
+            summary=res["report"],
+            artifact_path=res["input_path"],
+        )
+        created: list[dict[str, Any]] = []
+        if body.persist_issues:
+            for c in res.get("candidate_diffs") or []:
+                created.append(
+                    store.create_issue(
+                        title=c["title"],
+                        scenario_id=body.scenario_id,
+                        target_bucket=c["suggested_bucket"],
+                        severity=c["severity"],
+                        summary=c["detail"],
+                        repro_cmd=c.get("repro_cmd", ""),
+                        evidence=c.get("evidence", {}),
+                        validator_verdict=res["overall_verdict"],
+                        source="validator:exec_diff",
+                    )
+                )
+        return {**res, "issues": created}
 
     return app

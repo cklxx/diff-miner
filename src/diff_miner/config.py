@@ -55,7 +55,7 @@ class AppConfig:
     skills_dir: Path
     tasks_dir: Path | None = None
     metaops_path: Path | None = None
-    sim_evaluator_path: Path | None = None
+    exec_diff_path: Path | None = None
     work_venv: Path | None = None
     trace_file: Path | None = None
     default_profile: HarnessProfile = field(
@@ -272,7 +272,7 @@ def load_config(config_file: str | Path | None = None) -> AppConfig:
         skills_dir=skills_dir,
         tasks_dir=tasks_dir,
         metaops_path=_detect_sibling_repo("DIFF_MINER_METAOPS_PATH", ("metaops", "MetaOps")),
-        sim_evaluator_path=_detect_sibling_repo("DIFF_MINER_SIM_EVALUATOR_PATH", ("sim_evaluator",)),
+        exec_diff_path=_detect_sibling_repo("DIFF_MINER_EXEC_DIFF_PATH", ("exec_diff",)),
         work_venv=_detect_work_venv(root),
         trace_file=_detect_trace_file(root),
         default_profile=default_profile,

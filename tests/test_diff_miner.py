@@ -29,7 +29,7 @@ def _make_test_config(tmp_path: Path) -> AppConfig:
         skills_dir=REPO_ROOT / "skills",
         tasks_dir=REPO_ROOT / "tasks",
         metaops_path=metaops_cand if metaops_cand.is_dir() else None,
-        sim_evaluator_path=None,
+        exec_diff_path=None,
         work_venv=None,
         trace_file=None,
         default_profile=HarnessProfile(
@@ -290,3 +290,67 @@ def test_builtin_harbor_tasks_valid() -> None:
     st = get_harbor_protocol_status()
     assert st["harbor_version"] == "1.0"
     assert any(c["id"] == "container_sandbox" and c["status"] == "declarative_ready" for c in st["capabilities"])
+
+
+def test_exec_diff_symmetric_validator_when_available(tmp_path: Path) -> None:
+    """Test real cklxx/exec_diff symmetric A/B evaluation when exec_diff is discoverable."""
+    cand = Path.home() / "code" / "cklxx" / "exec_diff"
+    if not cand.is_dir():
+        cand = REPO_ROOT.parent / "exec_diff"
+    eng = ValidatorEngine(exec_diff_path=cand if cand.is_dir() else None)
+    if not eng.probe_backends().get("exec_diff"):
+        return
+
+    # Pure-stdlib symmetric request (FeaturewiseGini only, runs without optional rp_expr)
+    import json as _json
+
+    req = {
+        "spec": {
+            "metric_ids": ["callwatch_stack_distance"],
+            "weights": [1.0],
+        },
+        "result": {
+            "a": [
+                {
+                    "callwatch": {"thread_id2stack_sets": {"1000:1000": {"stack_counts": {"f1->f2": 2}, "stack_seq": ["f1->f2", "f1->f2"]}}},
+                    "nsys": {"row2timeline_data": {}},
+                },
+                {
+                    "callwatch": {"thread_id2stack_sets": {"1010:1010": {"stack_counts": {"f1->f2": 2}, "stack_seq": ["f1->f2", "f1->f2"]}}},
+                    "nsys": {"row2timeline_data": {}},
+                },
+            ],
+            "b": [
+                {
+                    "callwatch": {"thread_id2stack_sets": {"2000:2000": {"stack_counts": {"f1->f2": 2, "f1->f3": 1}, "stack_seq": ["f1->f2", "f1->f2", "f1->f3"]}}},
+                    "nsys": {"row2timeline_data": {}},
+                },
+                {
+                    "callwatch": {"thread_id2stack_sets": {"2010:2010": {"stack_counts": {"f1->f2": 2, "f1->f3": 1}, "stack_seq": ["f1->f2", "f1->f2", "f1->f3"]}}},
+                    "nsys": {"row2timeline_data": {}},
+                },
+            ],
+        },
+    }
+    req_path = tmp_path / "ab_request.json"
+    req_path.write_text(_json.dumps(req), encoding="utf-8")
+
+    res = eng.run_exec_diff(req_path, scenario_id="ckpt_storage")
+    assert res["backend"] == "exec_diff"
+    assert res["overall_verdict"] == "WARN"
+    assert res["summary_scores"]["a_total"] == 0.0
+    assert res["summary_scores"]["b_total"] == 0.0
+    assert res["summary_scores"]["ab_total"] > 0.0
+    assert len(res["candidate_diffs"]) == 1
+
+    # Verify API endpoint /api/exec-diff works end-to-end
+    cfg = _make_test_config(tmp_path)
+    cfg.exec_diff_path = cand if cand.is_dir() else None
+    client = TestClient(make_app(cfg))
+    r_api = client.post(
+        "/api/exec-diff",
+        json={"target_path": str(req_path), "scenario_id": "ckpt_storage", "persist_issues": True},
+    )
+    assert r_api.status_code == 200
+    assert r_api.json()["overall_verdict"] == "WARN"
+    assert len(r_api.json()["issues"]) == 1

@@ -104,6 +104,7 @@ async function loadHealthAndProfiles() {
     health.active_harness.has_api_key ? 'Ark Key ✓' : '未配 Key',
     caps.ckpt_sim ? 'ckpt-sim ✓' : 'ckpt-sim -',
     v.metaops_verifier ? 'MetaOps ✓' : 'MetaOps -',
+    v.exec_diff ? 'exec_diff ✓' : 'exec_diff -',
   ];
   pill.textContent = parts.join(' · ');
   pill.className = `pill ${health.active_harness.has_api_key ? 'pill-green' : 'pill-amber'}`;
@@ -198,6 +199,7 @@ async function loadScenarios() {
   document.getElementById('filter-scenario').innerHTML = `<option value="">全部场景 (N+1)</option>${opts}`;
   document.getElementById('filter-scenario').value = prevFilter;
   document.getElementById('custom-scenario-select').innerHTML = opts;
+  document.getElementById('execdiff-scenario-select').innerHTML = opts;
 }
 
 async function runScenarioMine(scenarioId, btn) {
@@ -624,6 +626,32 @@ function bindEvents() {
     } finally {
       btn.disabled = false;
       btn.textContent = '执行并挖掘';
+    }
+  };
+
+  document.getElementById('btn-run-execdiff').onclick = async (e) => {
+    const targetPath = document.getElementById('execdiff-path-input').value.trim();
+    const sc = document.getElementById('execdiff-scenario-select').value;
+    if (!targetPath) return toast('请先输入轨迹目录或 request.json 路径');
+    const btn = e.target;
+    const out = document.getElementById('execdiff-output');
+    btn.disabled = true;
+    btn.textContent = '评估中...';
+    out.classList.remove('hidden');
+    out.textContent = '正在运行对称 A/B 白盒评估 (exec_diff)...';
+    try {
+      const res = await api('/api/exec-diff', {
+        method: 'POST',
+        body: JSON.stringify({ target_path: targetPath, scenario_id: sc, persist_issues: false }),
+      });
+      out.textContent = res.report_markdown || JSON.stringify(res.summary_scores, null, 2);
+      toast(`ExecDiff 完成：裁决 ${res.overall_verdict}`);
+    } catch (err) {
+      out.textContent = err.message;
+      toast(`ExecDiff 失败: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '运行 ExecDiff';
     }
   };
 

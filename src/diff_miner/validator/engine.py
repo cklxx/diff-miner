@@ -1,12 +1,13 @@
-"""Zero-GPU Validator Engine (single-node & multi-node) bridging `metaops.verifier` and `sim_evaluator`.
+"""Zero-GPU Validator Engine (single-node & multi-node) bridging `metaops.verifier` and `exec_diff`.
 
 No GPU required during mining:
   1. Validates real local execution outputs from `LocalScenarioRunner` across hard invariants,
      cross-variant diffs (e.g. gdcp vs native-dcp, disk vs tmpfs, cpu vs meta), and historical
-     regressions against the previous completed run on the same machine.
+     regressions against the previous completed run on the same topology.
   2. Uses `metaops.verifier.verify_hard_gate` directly for local `--device cpu` vs `--device meta`
      parity checking (zero GPU reference needed).
-  3. Optionally runs `sim_evaluator` on any local trace bundle directory or `request.json`.
+  3. Integrates `cklxx/exec_diff` for symmetric A/B white-box execution diffing on any local
+     `a_i/b_i` trace directory or prepared `request.json`.
 """
 
 from __future__ import annotations
@@ -63,25 +64,26 @@ def _extract_prev_variant_map(previous_run: dict[str, Any] | None) -> dict[str, 
 
 
 class ValidatorEngine:
-    """Single-machine Zero-GPU validator integrating `metaops.verifier` and `sim_evaluator`."""
+    """Zero-GPU validator integrating `metaops.verifier` and symmetric A/B `exec_diff`."""
 
     def __init__(
         self,
         *,
         metaops_path: Path | None = None,
-        sim_evaluator_path: Path | None = None,
+        exec_diff_path: Path | None = None,
     ) -> None:
         self.metaops_path = metaops_path
-        self.sim_evaluator_path = sim_evaluator_path
+        self.exec_diff_path = exec_diff_path
         _ensure_src_on_path(metaops_path)
-        _ensure_src_on_path(sim_evaluator_path)
+        _ensure_src_on_path(exec_diff_path)
 
     def probe_backends(self) -> dict[str, Any]:
         status: dict[str, Any] = {
             "metaops_verifier": False,
             "metaops_verifier_path": None,
-            "sim_evaluator": False,
-            "sim_evaluator_path": None,
+            "exec_diff": False,
+            "exec_diff_path": None,
+            "rp_expr": False,
         }
         try:
             mv = _load_metaops_verifier_module(self.metaops_path)
@@ -91,12 +93,19 @@ class ValidatorEngine:
             status["metaops_verifier_error"] = str(e)
 
         try:
-            import sim_evaluator as se
+            import exec_diff as ed
 
-            status["sim_evaluator"] = True
-            status["sim_evaluator_path"] = getattr(se, "__file__", None)
+            status["exec_diff"] = True
+            status["exec_diff_path"] = getattr(ed, "__file__", None)
         except Exception as e:
-            status["sim_evaluator_error"] = str(e)
+            status["exec_diff_error"] = str(e)
+
+        try:
+            import rp_expr  # noqa: F401
+
+            status["rp_expr"] = True
+        except Exception:
+            status["rp_expr"] = False
         return status
 
     def _run_metaops_hard_gate_cpu_vs_meta(
@@ -670,38 +679,129 @@ class ValidatorEngine:
             "candidate_diffs": candidates,
         }
 
-    def run_sim_evaluator(self, target_path: str | Path, *, scenario_id: str) -> dict[str, Any]:
-        """Optional local `sim_evaluator` whitebox audit on any local trace bundle or request.json."""
+    def run_exec_diff(
+        self,
+        target_path: str | Path,
+        *,
+        scenario_id: str,
+        thread_matcher: str | None = None,
+        execution_matcher: str | None = None,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Run symmetric A/B white-box `cklxx/exec_diff` on any `a_i/b_i` trace dir or request JSON."""
         p = Path(target_path).expanduser().resolve()
         if not p.exists():
-            raise FileNotFoundError(f"sim_evaluator input path not found: {p}")
+            raise FileNotFoundError(f"exec_diff input path not found: {p}")
         try:
-            from sim_evaluator.cli import run_from_dir, run_from_request_file
+            from exec_diff.cli import run_from_dir, run_from_json
+            from exec_diff.reporting import format_report_markdown
         except ImportError as exc:
-            raise RuntimeError("sim_evaluator is not installed") from exc
+            raise RuntimeError("exec_diff is not installed; install cklxx/exec_diff") from exc
 
-        outcome = run_from_dir(p) if p.is_dir() else run_from_request_file(p)
+        if p.is_dir():
+            outcome = run_from_dir(
+                p,
+                thread_matcher=thread_matcher,  # type: ignore[arg-type]
+                execution_matcher=execution_matcher,  # type: ignore[arg-type]
+            )
+        else:
+            outcome = run_from_json(
+                p,
+                thread_matcher_override=thread_matcher,  # type: ignore[arg-type]
+                execution_matcher_override=execution_matcher,  # type: ignore[arg-type]
+            )
+
         outcome_dict = outcome.to_dict() if hasattr(outcome, "to_dict") else asdict(outcome)
         is_ok = bool(getattr(outcome, "is_ok", outcome_dict.get("tag") == "Ok"))
+        report_md = format_report_markdown(outcome, title=title or f"ExecDiff — {scenario_id}")
         candidates: list[dict[str, Any]] = []
+        hard_checks: list[dict[str, Any]] = [
+            {"name": "exec_diff:evaluation_ok", "passed": is_ok, "detail": outcome_dict.get("tag", "")}
+        ]
+        summary_scores: dict[str, Any] = {}
+        verdict = "PASS"
+
         if not is_ok:
+            verdict = "FAIL"
             candidates.append(
                 {
-                    "kind": "sim_evaluator_error",
+                    "kind": "exec_diff_error",
                     "scenario_id": scenario_id,
-                    "suggested_bucket": "metaops_self",
+                    "suggested_bucket": "metaops_self" if scenario_id == "metaops_self" else "storage_product",
                     "severity": "high",
-                    "title": "sim_evaluator 白盒轨迹评估失败",
+                    "title": "exec_diff 对称 A/B 白盒评估失败",
                     "detail": str(outcome_dict.get("error") or outcome_dict)[:400],
+                    "repro_cmd": f"exec-diff {'from-dir ' if p.is_dir() else ''}{p} --format markdown",
                     "evidence": outcome_dict,
                 }
             )
+        else:
+            rep = outcome_dict.get("ok") or outcome_dict.get("report") or {}
+            totals = rep.get("total_scores") or {}
+            a_tot = float(totals.get("a_total_score", 0.0))
+            b_tot = float(totals.get("b_total_score", 0.0))
+            ab_tot = float(totals.get("ab_total_score", 0.0))
+            per_metric: dict[str, dict[str, float]] = {}
+            metrics_obj = rep.get("metrics") or {}
+            if isinstance(metrics_obj, dict):
+                for mid, mr in metrics_obj.items():
+                    if isinstance(mr, dict):
+                        per_metric[str(mid)] = {
+                            "a": round(float((mr.get("a_value") or {}).get("value", 0.0)), 6),
+                            "b": round(float((mr.get("b_value") or {}).get("value", 0.0)), 6),
+                            "ab": round(float((mr.get("ab_value") or {}).get("value", 0.0)), 6),
+                        }
+            intra_max = max(a_tot, b_tot)
+            summary_scores = {
+                "a_total": round(a_tot, 6),
+                "b_total": round(b_tot, 6),
+                "ab_total": round(ab_tot, 6),
+                "intra_max": round(intra_max, 6),
+                "metrics": per_metric,
+            }
+            within_fluct = ab_tot <= intra_max + 1e-9
+            hard_checks.append(
+                {
+                    "name": "exec_diff:ab_within_intra_fluctuation",
+                    "passed": within_fluct,
+                    "detail": f"ab={ab_tot:.6f} vs max(a={a_tot:.6f}, b={b_tot:.6f})",
+                }
+            )
+            if not within_fluct:
+                verdict = "WARN"
+                candidates.append(
+                    {
+                        "kind": "exec_diff_cross_group_gap",
+                        "scenario_id": scenario_id,
+                        "suggested_bucket": "metaops_self" if scenario_id == "metaops_self" else "storage_product",
+                        "severity": "high" if (ab_tot - intra_max) >= 0.05 else "medium",
+                        "title": (
+                            f"ExecDiff A/B 跨组综合差 {ab_tot:.5f} 超出组内波动 "
+                            f"(A={a_tot:.5f}, B={b_tot:.5f})"
+                        ),
+                        "detail": (
+                            f"对称白盒评估检出 A/B 跨组过程差异超出两侧组内波动："
+                            f"ab_total={ab_tot:.6f}, a_total={a_tot:.6f}, b_total={b_tot:.6f}。"
+                        ),
+                        "repro_cmd": f"exec-diff {'from-dir ' if p.is_dir() else ''}{p} --format markdown",
+                        "evidence": summary_scores,
+                    }
+                )
+
         return {
-            "validator_type": "sim_evaluator",
-            "backend": "sim_evaluator",
+            "validator_type": "exec_diff",
+            "backend": "exec_diff",
             "scenario_id": scenario_id,
             "input_path": str(p),
-            "overall_verdict": "PASS" if is_ok else "FAIL",
-            "report": outcome_dict,
+            "overall_verdict": verdict,
+            "all_hard_checks_passed": verdict != "FAIL",
+            "summary_scores": summary_scores,
+            "report_markdown": report_md,
+            "report": {
+                "overall_verdict": verdict,
+                "hard_checks": hard_checks,
+                "summary_scores": summary_scores,
+                "raw": outcome_dict,
+            },
             "candidate_diffs": candidates,
         }

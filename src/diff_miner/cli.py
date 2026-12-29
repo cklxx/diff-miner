@@ -109,6 +109,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_he.add_argument("issue_id")
     p_he.add_argument("--out-dir", default=None, help="Optional destination root directory")
 
+    p_ed = sub.add_parser("exec-diff", help="Run symmetric A/B white-box cklxx/exec_diff on a trace dir or request JSON.")
+    p_ed.add_argument("target_path", help="Path to a_i/b_i trace directory or prepared request JSON")
+    p_ed.add_argument("--scenario", default="metaops_self", choices=[s.id for s in BUILTIN_SCENARIOS])
+    p_ed.add_argument("--thread-matcher", default=None)
+    p_ed.add_argument("--execution-matcher", default=None)
+    p_ed.add_argument("--format", choices=("json", "markdown"), default="json")
+    p_ed.add_argument("--persist", action="store_true", help="Persist any detected A/B gap findings to SQLite")
+
     p_srv = sub.add_parser("serve", help="Start FastAPI service & web dashboard.")
     p_srv.add_argument("--host", default=None)
     p_srv.add_argument("--port", type=int, default=None)
@@ -118,7 +126,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     store = DiffMinerStore(cfg.db_path)
 
     if args.cmd == "doctor":
-        validator = ValidatorEngine(metaops_path=cfg.metaops_path, sim_evaluator_path=cfg.sim_evaluator_path)
+        validator = ValidatorEngine(metaops_path=cfg.metaops_path, exec_diff_path=cfg.exec_diff_path)
         runner = LocalScenarioRunner(cfg)
         sdk_ok = False
         try:
@@ -308,6 +316,43 @@ def main(argv: Sequence[str] | None = None) -> int:
             res = export_issue_as_harbor_task(issue, out_root)
             _jprint(res)
             return 0 if res["validation"]["valid"] else 1
+
+    if args.cmd == "exec-diff":
+        validator = ValidatorEngine(metaops_path=cfg.metaops_path, exec_diff_path=cfg.exec_diff_path)
+        res = validator.run_exec_diff(
+            args.target_path,
+            scenario_id=args.scenario,
+            thread_matcher=args.thread_matcher,
+            execution_matcher=args.execution_matcher,
+        )
+        store.save_validation_record(
+            scenario_id=args.scenario,
+            validator_type="exec_diff",
+            overall_verdict=res["overall_verdict"],
+            summary=res["report"],
+            artifact_path=res["input_path"],
+        )
+        created = []
+        if args.persist:
+            for c in res.get("candidate_diffs") or []:
+                created.append(
+                    store.create_issue(
+                        title=c["title"],
+                        scenario_id=args.scenario,
+                        target_bucket=c["suggested_bucket"],
+                        severity=c["severity"],
+                        summary=c["detail"],
+                        repro_cmd=c.get("repro_cmd", ""),
+                        evidence=c.get("evidence", {}),
+                        validator_verdict=res["overall_verdict"],
+                        source="validator:exec_diff",
+                    )
+                )
+        if args.format == "markdown":
+            print(res["report_markdown"])
+        else:
+            _jprint({**res, "issues": created})
+        return 0 if res["overall_verdict"] != "FAIL" else 1
 
     if args.cmd == "serve":
         uvicorn.run(make_app(cfg), host=args.host or cfg.host, port=args.port or cfg.port)

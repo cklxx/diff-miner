@@ -192,6 +192,19 @@
         </div>
       </div>
 
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-head">
+          <h3>ExecDiff 对称 A/B 白盒对比（cklxx/exec_diff）</h3>
+          <span class="muted">传入含 a_i / b_i 轨迹的目录或 prepared request.json，输出对称 A 组内 / B 组内 / A-B 跨组距离</span>
+        </div>
+        <div class="validator-bar">
+          <select id="execdiff-scenario-select"></select>
+          <input id="execdiff-path-input" type="text" placeholder="例如：/path/to/eval_bundle 或 /path/to/sample_input.json">
+          <button class="btn btn-primary" id="btn-run-execdiff">运行 ExecDiff</button>
+        </div>
+        <pre id="execdiff-output" class="code-box hidden" style="margin-top:12px"></pre>
+      </div>
+
       <div class="card">
         <div class="card-head">
           <h3>Zero-GPU 实测运行历史</h3>

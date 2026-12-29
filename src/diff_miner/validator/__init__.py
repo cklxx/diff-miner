@@ -1,4 +1,4 @@
-"""Validator package bridging MetaOps local hard-gate verifier and sim_evaluator."""
+"""Validator package bridging MetaOps local hard-gate verifier and cklxx/exec_diff."""
 
 from diff_miner.validator.engine import ValidatorEngine
 
